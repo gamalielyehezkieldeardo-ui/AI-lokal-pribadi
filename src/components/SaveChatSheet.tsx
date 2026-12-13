@@ -11,9 +11,7 @@ interface SaveChatSheetProps {
   lastSavedAt: string | null;
   onBindAutoSave: () => void;
   onDisconnectAutoSave: () => void;
-  onDownloadJson: () => void;
-  onDownloadAichat: () => void;
-  onDownloadTxt: () => void;
+  onSaveFormat: (format: 'json' | 'aichat' | 'txt') => void;
   messageCount: number;
 }
 
@@ -26,9 +24,7 @@ export const SaveChatSheet: React.FC<SaveChatSheetProps> = ({
   lastSavedAt,
   onBindAutoSave,
   onDisconnectAutoSave,
-  onDownloadJson,
-  onDownloadAichat,
-  onDownloadTxt,
+  onSaveFormat,
   messageCount,
 }) => {
   if (!open) return null;
@@ -95,7 +91,7 @@ export const SaveChatSheet: React.FC<SaveChatSheetProps> = ({
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
                 {fsSupported
-                  ? 'Pilih lokasi file di File Manager sekali saja. Setiap pesan baru dan balasan AI otomatis tertulis langsung ke file fisik (.json).'
+                  ? 'Pilih lokasi file di File Manager sekali saja. Setiap pesan baru tertulis otomatis ke file fisik (.json) dan dapat ikut terhapus permanen saat riwayat dihapus.'
                   : 'Browser ini (Firefox / Safari) tidak mendukung penulisan langsung File System Access API. Gunakan tombol unduh universal di bawah.'}
               </p>
             </div>
@@ -132,15 +128,15 @@ export const SaveChatSheet: React.FC<SaveChatSheetProps> = ({
           )}
         </div>
 
-        {/* Mode B: Universal Manual Download */}
+        {/* Mode B: Save & Download */}
         <div className="mt-4 space-y-2">
           <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-            Unduh Manual Universal (Firefox, Safari, Chrome, iOS & Android)
+            Simpan / Unduh File Chat (Terhubung dengan Riwayat)
           </p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <button
               type="button"
-              onClick={onDownloadJson}
+              onClick={() => onSaveFormat('json')}
               className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
             >
               <FileJson className="h-4 w-4 text-[#2B4ACB] dark:text-[#5C7CFA]" />
@@ -148,7 +144,7 @@ export const SaveChatSheet: React.FC<SaveChatSheetProps> = ({
             </button>
             <button
               type="button"
-              onClick={onDownloadAichat}
+              onClick={() => onSaveFormat('aichat')}
               className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
             >
               <FileJson className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
@@ -156,7 +152,7 @@ export const SaveChatSheet: React.FC<SaveChatSheetProps> = ({
             </button>
             <button
               type="button"
-              onClick={onDownloadTxt}
+              onClick={() => onSaveFormat('txt')}
               className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
             >
               <FileText className="h-4 w-4 text-slate-500 dark:text-slate-400" />

@@ -5,6 +5,7 @@ import {
   FileUp,
   FolderOpen,
   HardDrive,
+  History,
   MessageSquarePlus,
   Moon,
   Save,
@@ -14,6 +15,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { HistorySheet } from './components/HistorySheet';
 import { MessageContent } from './components/MessageContent';
 import { ModelSheet } from './components/ModelSheet';
 import { PWAInstallButton } from './components/PWAInstallModal';
@@ -24,19 +26,38 @@ import {
   isModelCachedOffline,
   loadNeuralModel,
 } from './services/localAiEngine';
-import { AI_ENGINES, type AiEngineId, type ChatMessage, type ModelLoadState } from './types/chat';
+import {
+  AI_ENGINES,
+  type AiEngineId,
+  type ChatMessage,
+  type ChatSessionRecord,
+  type DownloadedFileRecord,
+  type ModelLoadState,
+} from './types/chat';
 import {
   downloadTextFile,
   parseImportedChatFile,
+  pickOpenChatFileHandle,
   pickSaveFileHandle,
   sanitizeBaseFilename,
   serializeChatJson,
   serializeChatTxt,
+  supportsFileSystemAccess,
+  supportsOpenFilePicker,
   writeContentToFileHandle,
   type FileSystemFileHandleLike,
 } from './utils/chatFile';
+import {
+  deleteChatSessionAndFiles,
+  getAutoSaveHandleForSession,
+  listChatSessions,
+  removeAutoSaveHandleForSession,
+  saveChatSession,
+  saveFileHandleForSession,
+  saveOpfsFileCopy,
+} from './utils/historyStore';
 
-const DRAFT_STORAGE_KEY = 'ai_lokal_active_draft_v1';
+const DRAFT_STORAGE_KEY = 'ai_lokal_active_draft_v2';
 const THEME_STORAGE_KEY = 'ai_lokal_theme_v1';
 
 const STARTER_PROMPTS = [
@@ -51,6 +72,10 @@ interface NoticeBanner {
   text: string;
 }
 
+function createSessionId(): string {
+  return `sesi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 export default function App() {
   const isOnline = useOnlineStatus();
   const swReady = useServiceWorkerOfflineReady();
@@ -63,6 +88,17 @@ export default function App() {
       return window.matchMedia('(prefers-color-scheme: dark)').matches;
     } catch {
       return false;
+    }
+  });
+
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (!raw) return createSessionId();
+      const parsed = JSON.parse(raw) as { sessionId?: string };
+      return parsed.sessionId || createSessionId();
+    } catch {
+      return createSessionId();
     }
   });
 
@@ -88,6 +124,17 @@ export default function App() {
     }
   });
 
+  const [downloadedFiles, setDownloadedFiles] = useState<DownloadedFileRecord[]>(() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as { downloadedFiles?: DownloadedFileRecord[] };
+      return Array.isArray(parsed.downloadedFiles) ? parsed.downloadedFiles : [];
+    } catch {
+      return [];
+    }
+  });
+
   const [createdAt, setCreatedAt] = useState<string>(() => new Date().toISOString());
   const [activeEngine, setActiveEngine] = useState<AiEngineId>('instant-nlp');
   const [modelState, setModelState] = useState<ModelLoadState>({
@@ -97,6 +144,7 @@ export default function App() {
     cachedOffline: true,
   });
 
+  const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [inputText, setInputText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -105,6 +153,7 @@ export default function App() {
   const [autoSaveHandle, setAutoSaveHandle] = useState<FileSystemFileHandleLike | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
+  const [historySheetOpen, setHistorySheetOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [saveSheetOpen, setSaveSheetOpen] = useState(false);
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
@@ -118,8 +167,21 @@ export default function App() {
     setNotice({ id, tone, text });
     setTimeout(() => {
       setNotice((prev) => (prev?.id === id ? null : prev));
-    }, 5000);
+    }, 5500);
   }, []);
+
+  const refreshSessions = useCallback(async () => {
+    const list = await listChatSessions();
+    setSessions(list);
+  }, []);
+
+  // Load saved chat history & restore any bound auto-save handle on mount
+  useEffect(() => {
+    void refreshSessions();
+    void getAutoSaveHandleForSession(activeSessionId).then((handle) => {
+      if (handle) setAutoSaveHandle(handle);
+    });
+  }, [activeSessionId, refreshSessions]);
 
   // Sync dark theme class on <html>
   useEffect(() => {
@@ -136,12 +198,65 @@ export default function App() {
     try {
       localStorage.setItem(
         DRAFT_STORAGE_KEY,
-        JSON.stringify({ filename: activeFilename, messages })
+        JSON.stringify({
+          sessionId: activeSessionId,
+          filename: activeFilename,
+          messages,
+          downloadedFiles,
+        })
       );
     } catch {
       // Ignore storage error
     }
-  }, [activeFilename, messages]);
+  }, [activeSessionId, activeFilename, messages, downloadedFiles]);
+
+  // Keep IndexedDB history synced whenever messages or downloadedFiles update
+  const upsertSessionToHistory = useCallback(
+    async (
+      sessionId: string,
+      filename: string,
+      msgs: ChatMessage[],
+      engine: AiEngineId,
+      created: string,
+      files: DownloadedFileRecord[]
+    ) => {
+      if (msgs.length === 0 && files.length === 0) return;
+      const record: ChatSessionRecord = {
+        id: sessionId,
+        title: sanitizeBaseFilename(filename),
+        filename,
+        createdAt: created,
+        updatedAt: new Date().toISOString(),
+        engine,
+        messages: msgs,
+        downloadedFiles: files,
+      };
+      await saveChatSession(record);
+      await refreshSessions();
+    },
+    [refreshSessions]
+  );
+
+  useEffect(() => {
+    if (messages.length > 0 || downloadedFiles.length > 0) {
+      void upsertSessionToHistory(
+        activeSessionId,
+        activeFilename,
+        messages,
+        activeEngine,
+        createdAt,
+        downloadedFiles
+      );
+    }
+  }, [
+    activeSessionId,
+    activeFilename,
+    messages,
+    activeEngine,
+    createdAt,
+    downloadedFiles,
+    upsertSessionToHistory,
+  ]);
 
   // Auto-scroll to newest message
   useEffect(() => {
@@ -171,32 +286,60 @@ export default function App() {
         const ok = await writeContentToFileHandle(handle, json);
         if (ok) {
           setLastSavedAt(
-            new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+            new Date().toLocaleTimeString('id-ID', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            })
           );
         }
       } catch {
-        showNotice('error', 'Gagal menulis otomatis ke file. Gunakan tombol Simpan untuk mengunduh cadangan.');
+        showNotice(
+          'error',
+          'Gagal menulis otomatis ke file. Gunakan tombol Simpan untuk mengunduh cadangan.'
+        );
       }
     },
     [showNotice]
   );
 
-  // Load imported chat file content into state + AI context
+  // Load imported chat file content into a session + AI context
   const loadFileIntoSession = useCallback(
     async (file: File, handle?: FileSystemFileHandleLike) => {
       try {
         const text = await file.text();
         const parsed = parseImportedChatFile(file.name, text);
+        const nextSessionId = createSessionId();
+        const nextCreatedAt = parsed.createdAt || new Date().toISOString();
+        const nextEngine =
+          parsed.engine && AI_ENGINES[parsed.engine] ? parsed.engine : activeEngine;
+
+        const fileEntry: DownloadedFileRecord[] = handle
+          ? [
+              {
+                id: `file-${Date.now()}`,
+                filename: file.name,
+                format: file.name.endsWith('.aichat')
+                  ? 'aichat'
+                  : file.name.endsWith('.txt')
+                  ? 'txt'
+                  : 'json',
+                savedAt: new Date().toISOString(),
+                hasPhysicalHandle: true,
+              },
+            ]
+          : [];
+
+        setActiveSessionId(nextSessionId);
         setMessages(parsed.messages);
         setActiveFilename(file.name);
-        if (parsed.createdAt) {
-          setCreatedAt(parsed.createdAt);
-        }
-        if (parsed.engine && AI_ENGINES[parsed.engine]) {
-          setActiveEngine(parsed.engine);
-        }
+        setCreatedAt(nextCreatedAt);
+        setActiveEngine(nextEngine);
+        setDownloadedFiles(fileEntry);
+
         if (handle) {
           setAutoSaveHandle(handle);
+          await saveFileHandleForSession(nextSessionId, 'autosave', file.name, handle);
           setLastSavedAt(
             new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
           );
@@ -204,6 +347,16 @@ export default function App() {
           setAutoSaveHandle(null);
           setLastSavedAt(null);
         }
+
+        await upsertSessionToHistory(
+          nextSessionId,
+          file.name,
+          parsed.messages,
+          nextEngine,
+          nextCreatedAt,
+          fileEntry
+        );
+
         showNotice(
           'success',
           `Memulihkan ${parsed.messages.length} pesan dari "${file.name}". Konteks siap dilanjutkan secara offline.`
@@ -213,7 +366,7 @@ export default function App() {
         showNotice('error', msg);
       }
     },
-    [showNotice]
+    [activeEngine, showNotice, upsertSessionToHistory]
   );
 
   // PWA File Handlers API (window.launchQueue)
@@ -231,6 +384,22 @@ export default function App() {
     });
   }, [loadFileIntoSession, showNotice]);
 
+  const handleOpenFileClick = async () => {
+    if (supportsOpenFilePicker()) {
+      try {
+        const handle = await pickOpenChatFileHandle();
+        if (!handle) return;
+        const file = await handle.getFile();
+        await loadFileIntoSession(file, handle);
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        // SecurityError in iframe or restricted context -> fallback to <input type="file">
+      }
+    }
+    fileInputRef.current?.click();
+  };
+
   const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -246,58 +415,163 @@ export default function App() {
     await loadFileIntoSession(file);
   };
 
-  const handleNewChat = () => {
+  const resetActiveWorkspace = useCallback(() => {
+    const freshId = createSessionId();
+    setActiveSessionId(freshId);
     setMessages([]);
     setAutoSaveHandle(null);
     setLastSavedAt(null);
+    setDownloadedFiles([]);
     setActiveFilename('obrolan-baru.json');
     setCreatedAt(new Date().toISOString());
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const handleNewChat = () => {
+    resetActiveWorkspace();
     showNotice('info', 'Sesi obrolan baru dimulai.');
   };
 
+  const registerSavedFile = useCallback(
+    async (
+      filename: string,
+      format: 'json' | 'aichat' | 'txt',
+      hasPhysicalHandle: boolean,
+      handle?: FileSystemFileHandleLike,
+      kind: 'autosave' | 'downloaded' = 'downloaded'
+    ) => {
+      if (handle) {
+        await saveFileHandleForSession(activeSessionId, kind, filename, handle);
+      }
+      setDownloadedFiles((prev) => {
+        const filtered = prev.filter((item) => item.filename !== filename);
+        return [
+          ...filtered,
+          {
+            id: `file-${Date.now()}`,
+            filename,
+            format,
+            savedAt: new Date().toISOString(),
+            hasPhysicalHandle,
+          },
+        ];
+      });
+    },
+    [activeSessionId]
+  );
+
   const handleBindAutoSave = async () => {
     try {
-      const handle = await pickSaveFileHandle(activeFilename);
+      const handle = await pickSaveFileHandle(activeFilename, 'json');
       setAutoSaveHandle(handle);
       setActiveFilename(handle.name);
       await syncAutoSaveFile(handle, messages, handle.name, activeEngine, createdAt);
+      await registerSavedFile(handle.name, 'json', true, handle, 'autosave');
       setSaveSheetOpen(false);
       showNotice('success', `Auto-Save real-time terhubung ke "${handle.name}".`);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      showNotice('error', 'Tidak dapat menghubungkan file Auto-Save.');
+      showNotice(
+        'error',
+        'Mode Auto-Save langsung dibatasi oleh context browser ini. Gunakan tombol Simpan .JSON/.AICHAT/.TXT.'
+      );
     }
   };
 
-  const handleDownloadJson = () => {
+  const handleSaveFormat = async (format: 'json' | 'aichat' | 'txt') => {
     const base = sanitizeBaseFilename(activeFilename);
-    const filename = `${base}.json`;
-    const json = serializeChatJson(filename, messages, activeEngine, createdAt);
-    downloadTextFile(filename, json, 'application/json');
-    setActiveFilename(filename);
-    setLastSavedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
+    const defaultFilename = `${base}.${format}`;
+    const content =
+      format === 'txt'
+        ? serializeChatTxt(defaultFilename, messages)
+        : serializeChatJson(defaultFilename, messages, activeEngine, createdAt);
+    const mimeType = format === 'txt' ? 'text/plain' : 'application/json';
+
+    // Try File System Access API first so the app holds a real handle capable of deletion later
+    if (supportsFileSystemAccess()) {
+      try {
+        const handle = await pickSaveFileHandle(defaultFilename, format);
+        const ok = await writeContentToFileHandle(handle, content);
+        if (ok) {
+          if (format !== 'txt') {
+            setActiveFilename(handle.name);
+          }
+          setLastSavedAt(
+            new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+          );
+          await saveOpfsFileCopy(activeSessionId, handle.name, content);
+          await registerSavedFile(handle.name, format, true, handle, 'downloaded');
+          setSaveSheetOpen(false);
+          showNotice(
+            'success',
+            `File "${handle.name}" tersimpan langsung ke perangkat dan tertaut dengan riwayat ini.`
+          );
+          return;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        // SecurityError in iframe or unsupported -> fall back seamlessly to Blob download
+      }
+    }
+
+    // Universal fallback download (Firefox, Safari, iOS, or iframe preview)
+    downloadTextFile(defaultFilename, content, mimeType);
+    if (format !== 'txt') {
+      setActiveFilename(defaultFilename);
+    }
+    setLastSavedAt(
+      new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+    );
+    await saveOpfsFileCopy(activeSessionId, defaultFilename, content);
+    await registerSavedFile(defaultFilename, format, false);
     setSaveSheetOpen(false);
-    showNotice('success', `File "${filename}" berhasil diunduh.`);
+    showNotice('success', `File "${defaultFilename}" berhasil diunduh.`);
   };
 
-  const handleDownloadAichat = () => {
-    const base = sanitizeBaseFilename(activeFilename);
-    const filename = `${base}.aichat`;
-    const json = serializeChatJson(filename, messages, activeEngine, createdAt);
-    downloadTextFile(filename, json, 'application/json');
-    setActiveFilename(filename);
-    setLastSavedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
-    setSaveSheetOpen(false);
-    showNotice('success', `File "${filename}" berhasil diunduh.`);
+  const handleSelectHistorySession = async (session: ChatSessionRecord) => {
+    setActiveSessionId(session.id);
+    setMessages(session.messages);
+    setActiveFilename(session.filename);
+    setCreatedAt(session.createdAt);
+    setActiveEngine(session.engine);
+    setDownloadedFiles(session.downloadedFiles || []);
+
+    const restoredHandle = await getAutoSaveHandleForSession(session.id);
+    setAutoSaveHandle(restoredHandle);
+    setLastSavedAt(
+      new Date(session.updatedAt).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    );
+    showNotice('info', `Membuka riwayat "${session.filename}" (${session.messages.length} pesan).`);
   };
 
-  const handleDownloadTxt = () => {
-    const base = sanitizeBaseFilename(activeFilename);
-    const filename = `${base}.txt`;
-    const txt = serializeChatTxt(activeFilename, messages);
-    downloadTextFile(filename, txt, 'text/plain');
-    setSaveSheetOpen(false);
-    showNotice('success', `Transkrip "${filename}" berhasil diunduh.`);
+  const handleConfirmDeleteSession = async (session: ChatSessionRecord) => {
+    const result = await deleteChatSessionAndFiles(session);
+    await refreshSessions();
+
+    if (session.id === activeSessionId) {
+      resetActiveWorkspace();
+    }
+
+    if (result.deletedPhysicalFiles.length > 0) {
+      showNotice(
+        'success',
+        `Riwayat "${session.filename}" dan file fisik (${result.deletedPhysicalFiles.join(', ')}) berhasil dihapus selamanya.`
+      );
+    } else if (result.browserDownloadNotes.length > 0) {
+      showNotice(
+        'info',
+        `Riwayat "${session.filename}" dan salinan file di aplikasi (${result.browserDownloadNotes.join(', ')}) telah dihapus selamanya. Jika masih ada salinan di folder Downloads browser, hapus manual dari File Manager.`
+      );
+    } else {
+      showNotice('success', `Riwayat "${session.filename}" berhasil dihapus selamanya.`);
+    }
   };
 
   const handlePreloadModel = async (engineId: AiEngineId) => {
@@ -335,7 +609,6 @@ export default function App() {
     }
     setIsGenerating(true);
 
-    // Auto-derive descriptive filename on first message if still default
     let currentFilename = activeFilename;
     if (messages.length === 0 && activeFilename === 'obrolan-baru.json' && !autoSaveHandle) {
       const slug = sanitizeBaseFilename(content.split(/\s+/).slice(0, 4).join('-'));
@@ -372,7 +645,8 @@ export default function App() {
         createdAt
       );
     } catch (err) {
-      const errText = err instanceof Error ? err.message : 'Terjadi kendala saat memproses jawaban lokal.';
+      const errText =
+        err instanceof Error ? err.message : 'Terjadi kendala saat memproses jawaban lokal.';
       const fallbackMsg: ChatMessage = {
         id: `ai-err-${Date.now()}`,
         role: 'assistant',
@@ -436,9 +710,9 @@ export default function App() {
 
       {/* Top Bar: Compact 56px single-row header */}
       <header className="shrink-0 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#161B22]/90">
-        <div className="mx-auto flex h-14 max-w-[860px] items-center justify-between gap-3 px-3 sm:px-5">
-          {/* Zone 1: Brand Title */}
-          <div className="flex min-w-0 items-center gap-2.5">
+        <div className="mx-auto flex h-14 max-w-[860px] items-center justify-between gap-2 px-3 sm:px-5">
+          {/* Brand Title */}
+          <div className="flex min-w-0 items-center gap-2">
             <img
               src="/icon.svg"
               alt="Ikon AI Lokal"
@@ -449,13 +723,25 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 3: File, Model, Theme & PWA Actions */}
-          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {/* Actions */}
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => setHistorySheetOpen(true)}
+              title="Riwayat Pesan & Hapus"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
+            >
+              <History className="h-4 w-4" />
+              <span className="hidden md:inline">
+                Riwayat{sessions.length > 0 ? ` (${sessions.length})` : ''}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleOpenFileClick()}
               title="Buka & Lanjutkan File Chat (.json, .aichat, .txt)"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               <FolderOpen className="h-4 w-4" />
               <span className="hidden md:inline">Buka File</span>
@@ -465,7 +751,7 @@ export default function App() {
               type="button"
               onClick={() => setSaveSheetOpen(true)}
               title="Simpan Chat ke File Perangkat"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               <Save className="h-4 w-4" />
               <span className="hidden md:inline">Simpan</span>
@@ -475,17 +761,17 @@ export default function App() {
               type="button"
               onClick={handleNewChat}
               title="Mulai Chat Baru"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               <MessageSquarePlus className="h-4 w-4" />
-              <span className="hidden md:inline">Chat Baru</span>
+              <span className="hidden md:inline">Baru</span>
             </button>
 
             <button
               type="button"
               onClick={() => setModelSheetOpen(true)}
               title="Pengaturan Model AI Lokal"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               <Cpu className="h-4 w-4" />
               <span className="hidden sm:inline">Model</span>
@@ -596,12 +882,22 @@ export default function App() {
                 <div className="mt-6 flex flex-wrap gap-2.5">
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => void handleOpenFileClick()}
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
                   >
                     <FileUp className="h-4 w-4 text-[#2B4ACB] dark:text-[#5C7CFA]" />
                     <span>Buka & Lanjutkan File Chat</span>
                   </button>
+                  {sessions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setHistorySheetOpen(true)}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <History className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                      <span>Riwayat Pesan ({sessions.length})</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setModelSheetOpen(true)}
@@ -772,6 +1068,15 @@ export default function App() {
       </footer>
 
       {/* Modals / Bottom Sheets */}
+      <HistorySheet
+        open={historySheetOpen}
+        onClose={() => setHistorySheetOpen(false)}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
+        onSelectSession={(session) => void handleSelectHistorySession(session)}
+        onConfirmDeleteSession={handleConfirmDeleteSession}
+      />
+
       <ModelSheet
         open={modelSheetOpen}
         onClose={() => setModelSheetOpen(false)}
@@ -796,14 +1101,13 @@ export default function App() {
         onFilenameChange={setActiveFilename}
         hasAutoSaveHandle={!!autoSaveHandle}
         lastSavedAt={lastSavedAt}
-        onBindAutoSave={handleBindAutoSave}
+        onBindAutoSave={() => void handleBindAutoSave()}
         onDisconnectAutoSave={() => {
           setAutoSaveHandle(null);
+          void removeAutoSaveHandleForSession(activeSessionId);
           showNotice('info', 'Mode Auto-Save file diputuskan.');
         }}
-        onDownloadJson={handleDownloadJson}
-        onDownloadAichat={handleDownloadAichat}
-        onDownloadTxt={handleDownloadTxt}
+        onSaveFormat={(format) => void handleSaveFormat(format)}
         messageCount={messages.length}
       />
     </div>

@@ -9,6 +9,7 @@ export interface FileSystemFileHandleLike {
   name: string;
   getFile(): Promise<File>;
   createWritable(): Promise<FileSystemWritableFileStreamLike>;
+  remove?: () => Promise<void>;
   queryPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
   requestPermission?: (descriptor: { mode: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
 }
@@ -22,6 +23,13 @@ declare global {
         accept: Record<string, string[]>;
       }>;
     }) => Promise<FileSystemFileHandleLike>;
+    showOpenFilePicker?: (options?: {
+      multiple?: boolean;
+      types?: Array<{
+        description: string;
+        accept: Record<string, string[]>;
+      }>;
+    }) => Promise<FileSystemFileHandleLike[]>;
     launchQueue?: {
       setConsumer: (
         consumer: (launchParams: {
@@ -34,6 +42,10 @@ declare global {
 
 export function supportsFileSystemAccess(): boolean {
   return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+}
+
+export function supportsOpenFilePicker(): boolean {
+  return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function';
 }
 
 export function sanitizeBaseFilename(name: string): string {
@@ -88,25 +100,55 @@ export function serializeChatTxt(title: string, messages: ChatMessage[]): string
   return `${header}${body}`;
 }
 
-export async function pickSaveFileHandle(suggestedName: string): Promise<FileSystemFileHandleLike> {
+export async function pickSaveFileHandle(
+  suggestedName: string,
+  format: 'json' | 'aichat' | 'txt' = 'json'
+): Promise<FileSystemFileHandleLike> {
   if (!window.showSaveFilePicker) {
     throw new Error('Browser tidak mendukung File System Access API');
   }
-  const normalized = suggestedName.endsWith('.json') || suggestedName.endsWith('.aichat')
+  const base = sanitizeBaseFilename(suggestedName);
+  const normalized = suggestedName.toLowerCase().endsWith(`.${format}`)
     ? suggestedName
-    : `${sanitizeBaseFilename(suggestedName)}.json`;
+    : `${base}.${format}`;
+
+  const acceptMap: Record<string, Record<string, string[]>> = {
+    json: { 'application/json': ['.json'] },
+    aichat: { 'application/json': ['.aichat'] },
+    txt: { 'text/plain': ['.txt'] },
+  };
 
   return window.showSaveFilePicker({
     suggestedName: normalized,
     types: [
       {
-        description: 'File Chat AI Lokal (.json, .aichat)',
+        description:
+          format === 'txt'
+            ? 'Transkrip Chat Teks (.txt)'
+            : 'File Chat AI Lokal (.json, .aichat)',
+        accept: acceptMap[format],
+      },
+    ],
+  });
+}
+
+export async function pickOpenChatFileHandle(): Promise<FileSystemFileHandleLike | null> {
+  if (!window.showOpenFilePicker) {
+    return null;
+  }
+  const handles = await window.showOpenFilePicker({
+    multiple: false,
+    types: [
+      {
+        description: 'File Chat AI Lokal (.json, .aichat, .txt)',
         accept: {
           'application/json': ['.json', '.aichat'],
+          'text/plain': ['.txt'],
         },
       },
     ],
   });
+  return handles[0] || null;
 }
 
 export async function writeContentToFileHandle(
@@ -126,6 +168,27 @@ export async function writeContentToFileHandle(
   await writable.write(content);
   await writable.close();
   return true;
+}
+
+export async function deletePhysicalFileHandle(handle: FileSystemFileHandleLike): Promise<boolean> {
+  try {
+    if (handle.queryPermission && handle.requestPermission) {
+      let status = await handle.queryPermission({ mode: 'readwrite' });
+      if (status !== 'granted') {
+        status = await handle.requestPermission({ mode: 'readwrite' });
+      }
+      if (status !== 'granted') {
+        return false;
+      }
+    }
+    if (typeof handle.remove === 'function') {
+      await handle.remove();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType = 'application/json'): void {
@@ -154,7 +217,6 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
   const trimmed = rawText.trim();
   const baseTitle = filename.replace(/\.(json|aichat|txt)$/i, '') || 'obrolan-pulihan';
 
-  // Try JSON / .aichat first
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed) as Partial<ChatFilePayload> | ChatMessage[];
@@ -199,7 +261,6 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
     }
   }
 
-  // Parse .txt transcript exported by AI Lokal or plain conversation text
   const lines = rawText.split(/\r?\n/);
   const messages: ChatMessage[] = [];
   let currentRole: 'user' | 'assistant' | null = null;

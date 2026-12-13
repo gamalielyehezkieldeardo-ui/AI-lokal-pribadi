@@ -18,6 +18,25 @@ export interface ChatFilePayload {
   messages: ChatMessage[];
 }
 
+export interface DownloadedFileRecord {
+  id: string;
+  filename: string;
+  format: 'json' | 'aichat' | 'txt';
+  savedAt: string;
+  hasPhysicalHandle: boolean;
+}
+
+export interface ChatSessionRecord {
+  id: string;
+  title: string;
+  filename: string;
+  createdAt: string;
+  updatedAt: string;
+  engine: AiEngineId;
+  messages: ChatMessage[];
+  downloadedFiles: DownloadedFileRecord[];
+}
+
 export interface ModelLoadState {
   status: 'idle' | 'loading' | 'ready' | 'error';
   progress: number;
