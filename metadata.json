@@ -1,0 +1,6 @@
+{
+  "name": "AI Lokal Pribadi",
+  "description": "Asisten AI offline pribadi di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat (.json, .aichat, .txt) dan PWA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
