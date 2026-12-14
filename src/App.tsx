@@ -6,6 +6,8 @@ import {
   FolderOpen,
   HardDrive,
   History,
+  Megaphone,
+  MessageSquare,
   MessageSquarePlus,
   Moon,
   Save,
@@ -15,6 +17,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AdBannerSlot } from './components/AdBannerSlot';
+import { AdsPortal } from './components/AdsPortal';
 import { HistorySheet } from './components/HistorySheet';
 import { MessageContent } from './components/MessageContent';
 import { ModelSheet } from './components/ModelSheet';
@@ -153,6 +157,7 @@ export default function App() {
   const [autoSaveHandle, setAutoSaveHandle] = useState<FileSystemFileHandleLike | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
+  const [activeMainTab, setActiveMainTab] = useState<'chat' | 'ads'>('chat');
   const [historySheetOpen, setHistorySheetOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [saveSheetOpen, setSaveSheetOpen] = useState(false);
@@ -330,6 +335,7 @@ export default function App() {
             ]
           : [];
 
+        setActiveMainTab('chat');
         setActiveSessionId(nextSessionId);
         setMessages(parsed.messages);
         setActiveFilename(file.name);
@@ -710,79 +716,115 @@ export default function App() {
 
       {/* Top Bar: Compact 56px single-row header */}
       <header className="shrink-0 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#161B22]/90">
-        <div className="mx-auto flex h-14 max-w-[860px] items-center justify-between gap-2 px-3 sm:px-5">
-          {/* Brand Title */}
-          <div className="flex min-w-0 items-center gap-2">
-            <img
-              src="/icon.svg"
-              alt="Ikon AI Lokal"
-              className="h-7 w-7 shrink-0 rounded-lg"
-            />
-            <span className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              AI Lokal
-            </span>
+        <div className="mx-auto flex h-14 max-w-[860px] items-center justify-between gap-2 px-2.5 sm:px-5">
+          {/* Brand Title + Main Navigation Tabs (Chat / Ads) */}
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="flex min-w-0 items-center gap-2" title="AI Lokal Pribadi">
+              <img
+                src="/icon.svg"
+                alt="Ikon AI Lokal"
+                className="h-7 w-7 shrink-0 rounded-lg"
+              />
+              <span className="hidden truncate text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap sm:inline">
+                AI Lokal
+              </span>
+            </div>
+
+            <nav
+              aria-label="Menu utama"
+              className="flex shrink-0 items-center gap-0.5 rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-[#0D1117]"
+            >
+              <button
+                type="button"
+                onClick={() => setActiveMainTab('chat')}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeMainTab === 'chat'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-[#161B22] dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>Chat</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveMainTab('ads')}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeMainTab === 'ads'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-[#161B22] dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Megaphone className="h-3.5 w-3.5" />
+                <span>Ads</span>
+              </button>
+            </nav>
           </div>
 
           {/* Actions */}
-          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
-            <button
-              type="button"
-              onClick={() => setHistorySheetOpen(true)}
-              title="Riwayat Pesan & Hapus"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
-            >
-              <History className="h-4 w-4" />
-              <span className="hidden md:inline">
-                Riwayat{sessions.length > 0 ? ` (${sessions.length})` : ''}
-              </span>
-            </button>
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            {activeMainTab === 'chat' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setHistorySheetOpen(true)}
+                  title="Riwayat Pesan & Hapus"
+                  className="inline-flex min-h-[38px] min-w-[34px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-h-[40px] sm:min-w-[40px] sm:px-2 whitespace-nowrap shrink-0"
+                >
+                  <History className="h-4 w-4" />
+                  <span className="hidden md:inline">
+                    Riwayat{sessions.length > 0 ? ` (${sessions.length})` : ''}
+                  </span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => void handleOpenFileClick()}
-              title="Buka & Lanjutkan File Chat (.json, .aichat, .txt)"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
-            >
-              <FolderOpen className="h-4 w-4" />
-              <span className="hidden md:inline">Buka File</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenFileClick()}
+                  title="Buka & Lanjutkan File Chat (.json, .aichat, .txt)"
+                  className="inline-flex min-h-[38px] min-w-[34px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-h-[40px] sm:min-w-[40px] sm:px-2 whitespace-nowrap shrink-0"
+                >
+                  <FolderOpen className="h-4 w-4" />
+                  <span className="hidden md:inline">Buka File</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setSaveSheetOpen(true)}
-              title="Simpan Chat ke File Perangkat"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
-            >
-              <Save className="h-4 w-4" />
-              <span className="hidden md:inline">Simpan</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setSaveSheetOpen(true)}
+                  title="Simpan Chat ke File Perangkat"
+                  className="inline-flex min-h-[38px] min-w-[34px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-h-[40px] sm:min-w-[40px] sm:px-2 whitespace-nowrap shrink-0"
+                >
+                  <Save className="h-4 w-4" />
+                  <span className="hidden md:inline">Simpan</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleNewChat}
-              title="Mulai Chat Baru"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
-            >
-              <MessageSquarePlus className="h-4 w-4" />
-              <span className="hidden md:inline">Baru</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handleNewChat}
+                  title="Mulai Chat Baru"
+                  className="inline-flex min-h-[38px] min-w-[34px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-h-[40px] sm:min-w-[40px] sm:px-2 whitespace-nowrap shrink-0"
+                >
+                  <MessageSquarePlus className="h-4 w-4" />
+                  <span className="hidden md:inline">Baru</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setModelSheetOpen(true)}
-              title="Pengaturan Model AI Lokal"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0"
-            >
-              <Cpu className="h-4 w-4" />
-              <span className="hidden sm:inline">Model</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setModelSheetOpen(true)}
+                  title="Pengaturan Model AI Lokal"
+                  className="inline-flex min-h-[38px] min-w-[34px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-h-[40px] sm:min-w-[40px] sm:px-2 whitespace-nowrap shrink-0"
+                >
+                  <Cpu className="h-4 w-4" />
+                  <span className="hidden md:inline">Model</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
               onClick={() => setIsDark((prev) => !prev)}
               aria-label={isDark ? 'Aktifkan tema terang' : 'Aktifkan tema gelap'}
               title={isDark ? 'Tema Terang' : 'Tema Gelap'}
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white shrink-0"
+              className="inline-flex min-h-[38px] min-w-[34px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-h-[40px] sm:min-w-[40px] shrink-0"
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -792,50 +834,59 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Scrollable Chat Workspace */}
-      <main className="relative flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full max-w-[860px] flex-col px-3 py-4 sm:px-5">
-          {/* Clean Unboxed Metadata Strip (Active File + Offline Readiness + Engine) */}
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-200/70 pb-3 text-xs text-slate-600 dark:border-slate-800/80 dark:text-slate-400">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 truncate font-mono text-slate-800 dark:text-slate-200">
-                <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#2B4ACB] dark:text-[#5C7CFA]" />
-                <span className="truncate">File Aktif: {activeFilename}</span>
-              </span>
-              {autoSaveHandle && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                    Auto-Save Aktif{lastSavedAt ? ` (${lastSavedAt})` : ''}
+      {activeMainTab === 'ads' ? (
+        <main className="relative flex-1 overflow-y-auto">
+          <AdsPortal isOnline={isOnline} />
+        </main>
+      ) : (
+        <>
+          {/* Main Scrollable Chat Workspace */}
+          <main className="relative flex-1 overflow-y-auto">
+            <div className="mx-auto flex min-h-full max-w-[860px] flex-col px-3 py-4 sm:px-5">
+              {/* Clean Unboxed Metadata Strip (Active File + Offline Readiness + Engine) */}
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-200/70 pb-3 text-xs text-slate-600 dark:border-slate-800/80 dark:text-slate-400">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 truncate font-mono text-slate-800 dark:text-slate-200">
+                    <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#2B4ACB] dark:text-[#5C7CFA]" />
+                    <span className="truncate">File Aktif: {activeFilename}</span>
                   </span>
-                </>
-              )}
-            </div>
+                  {autoSaveHandle && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                        Auto-Save Aktif{lastSavedAt ? ` (${lastSavedAt})` : ''}
+                      </span>
+                    </>
+                  )}
+                </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>{offlineReady ? 'Siap Offline' : 'Menyiapkan Cache'}</span>
-              </span>
-              {!isOnline && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
-                    <WifiOff className="h-3.5 w-3.5" />
-                    <span>Mode Pesawat</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>{offlineReady ? 'Siap Offline' : 'Menyiapkan Cache'}</span>
                   </span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={() => setModelSheetOpen(true)}
-                className="font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-[#2B4ACB] dark:text-slate-300 dark:decoration-slate-700 dark:hover:text-[#5C7CFA]"
-              >
-                {activeEngineMeta.shortName}
-              </button>
-            </div>
-          </div>
+                  {!isOnline && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
+                        <WifiOff className="h-3.5 w-3.5" />
+                        <span>Mode Pesawat</span>
+                      </span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setModelSheetOpen(true)}
+                    className="font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-[#2B4ACB] dark:text-slate-300 dark:decoration-slate-700 dark:hover:text-[#5C7CFA]"
+                  >
+                    {activeEngineMeta.shortName}
+                  </button>
+                </div>
+              </div>
+
+              {/* Self-Hosted Ad Network SDK Banner Slot (Resmi Tayang) */}
+              <AdBannerSlot isOnline={isOnline} />
 
           {/* Inline Notification */}
           {notice && (
@@ -1066,6 +1117,8 @@ export default function App() {
           </form>
         </div>
       </footer>
+        </>
+      )}
 
       {/* Modals / Bottom Sheets */}
       <HistorySheet
