@@ -67,18 +67,18 @@ export const AI_ENGINES: Record<AiEngineId, EngineMetadata> = {
     id: 'lamini-flan-t5-77m',
     name: 'LaMini-Flan-T5 77M (WASM)',
     shortName: 'LaMini 77M',
-    sizeLabel: '~77 MB · Neural WASM',
+    sizeLabel: '~77 MB · Neural EN + Lokal ID',
     description:
-      'Model instruksi neural ringan berbasis WebAssembly CPU (kompatibel Firefox & Chrome tanpa WebGPU). Diunduh sekali, lalu tersimpan di cache untuk offline total.',
+      'Model instruksi neural ringan berbahasa Inggris (WebAssembly CPU tanpa WebGPU). Pertanyaan bebas diproses optimal dalam Bahasa Inggris, sementara hitung cepat, konversi, ringkasan, dan perintah Indonesia tetap dijaga akurat oleh mesin lokal.',
     hfModelId: 'Xenova/LaMini-Flan-T5-77M',
   },
   'flan-t5-small': {
     id: 'flan-t5-small',
     name: 'Flan-T5 Small (WASM)',
     shortName: 'Flan-T5 Small',
-    sizeLabel: '~60 MB · Neural WASM',
+    sizeLabel: '~60 MB · Neural EN + Lokal ID',
     description:
-      'Alternatif model neural ringkas untuk tanya jawab, terjemahan sederhana, dan ringkasan teks secara lokal di perangkat.',
+      'Model neural ringkas berbahasa Inggris untuk tanya jawab, terjemahan sederhana, dan ringkasan teks lokal. Dilengkapi penjaga akurasi agar jawaban tetap rapi dan tidak melantur.',
     hfModelId: 'Xenova/flan-t5-small',
   },
 };
