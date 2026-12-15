@@ -1,7 +1,6 @@
 import {
   Check,
   Copy,
-  Cpu,
   FileUp,
   FolderOpen,
   HardDrive,
@@ -18,22 +17,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { HistorySheet } from './components/HistorySheet';
 import { InfoPages, SITE_TABS, SiteFooter, type SiteTab } from './components/InfoPages';
 import { MessageContent } from './components/MessageContent';
-import { ModelSheet } from './components/ModelSheet';
 import { PWAInstallButton } from './components/PWAInstallModal';
 import { SaveChatSheet } from './components/SaveChatSheet';
 import { useOnlineStatus, useServiceWorkerOfflineReady } from './hooks/usePWAInstall';
-import {
-  generateLocalAiReply,
-  isModelCachedOffline,
-  loadNeuralModel,
-} from './services/localAiEngine';
+import { generateLocalAiReply } from './services/localAiEngine';
 import {
   AI_ENGINES,
   type AiEngineId,
   type ChatMessage,
   type ChatSessionRecord,
   type DownloadedFileRecord,
-  type ModelLoadState,
 } from './types/chat';
 import {
   downloadTextFile,
@@ -64,7 +57,7 @@ const THEME_STORAGE_KEY = 'ai_lokal_theme_v1';
 const STARTER_PROMPTS = [
   'Buatkan checklist rencana belajar minggu ini',
   'Hitung (185000 * 3) - 15%',
-  'Ringkas: AI lokal berjalan langsung di perangkat menggunakan WebAssembly dan cache browser sehingga data tetap pribadi dan bisa menjawab tanpa internet.',
+  'Ringkas: AI lokal Mode Ringan Instan berjalan langsung di perangkat menggunakan cache browser sehingga data tetap pribadi dan bisa menjawab tanpa internet.',
 ];
 
 interface NoticeBanner {
@@ -143,13 +136,7 @@ export default function App() {
   });
 
   const [createdAt, setCreatedAt] = useState<string>(() => new Date().toISOString());
-  const [activeEngine, setActiveEngine] = useState<AiEngineId>('instant-nlp');
-  const [modelState, setModelState] = useState<ModelLoadState>({
-    status: 'idle',
-    progress: 0,
-    progressText: '',
-    cachedOffline: true,
-  });
+  const activeEngine: AiEngineId = 'instant-nlp';
 
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [inputText, setInputText] = useState('');
@@ -164,7 +151,6 @@ export default function App() {
     resolveTabFromHash(typeof window !== 'undefined' ? window.location.hash : '')
   );
   const [historySheetOpen, setHistorySheetOpen] = useState(false);
-  const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [saveSheetOpen, setSaveSheetOpen] = useState(false);
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
 
@@ -347,8 +333,7 @@ export default function App() {
         const parsed = parseImportedChatFile(file.name, text);
         const nextSessionId = createSessionId();
         const nextCreatedAt = parsed.createdAt || new Date().toISOString();
-        const nextEngine =
-          parsed.engine && AI_ENGINES[parsed.engine] ? parsed.engine : activeEngine;
+        const nextEngine: AiEngineId = 'instant-nlp';
 
         const fileEntry: DownloadedFileRecord[] = handle
           ? [
@@ -371,7 +356,6 @@ export default function App() {
         setMessages(parsed.messages);
         setActiveFilename(file.name);
         setCreatedAt(nextCreatedAt);
-        setActiveEngine(nextEngine);
         setDownloadedFiles(fileEntry);
 
         if (handle) {
@@ -574,7 +558,6 @@ export default function App() {
     setMessages(session.messages);
     setActiveFilename(session.filename);
     setCreatedAt(session.createdAt);
-    setActiveEngine(session.engine);
     setDownloadedFiles(session.downloadedFiles || []);
 
     const restoredHandle = await getAutoSaveHandleForSession(session.id);
@@ -611,23 +594,6 @@ export default function App() {
     }
   };
 
-  const handlePreloadModel = async (engineId: AiEngineId) => {
-    if (engineId === 'instant-nlp') return;
-    try {
-      await loadNeuralModel(engineId, setModelState);
-      showNotice('success', `${AI_ENGINES[engineId].shortName} siap digunakan 100% offline.`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal memuat model.';
-      setModelState({
-        status: 'error',
-        progress: 0,
-        progressText: '',
-        cachedOffline: isModelCachedOffline(engineId),
-        errorMessage: msg,
-      });
-    }
-  };
-
   const handleSendMessage = async (overrideText?: string) => {
     const content = (overrideText ?? inputText).trim();
     if (!content || isGenerating) return;
@@ -657,10 +623,8 @@ export default function App() {
 
     try {
       const reply = await generateLocalAiReply({
-        engineId: activeEngine,
         prompt: content,
         history: messages,
-        onModelProgress: setModelState,
       });
 
       const assistantMsg: ChatMessage = {
@@ -687,7 +651,7 @@ export default function App() {
       const fallbackMsg: ChatMessage = {
         id: `ai-err-${Date.now()}`,
         role: 'assistant',
-        content: `Tidak dapat memproses dengan model neural saat ini: ${errText}\n\nAnda bisa langsung beralih ke **Mode Ringan Instan** di menu Model AI agar tetap bisa menjawab offline tanpa unduhan.`,
+        content: `Tidak dapat memproses pesan saat ini: ${errText}`,
         timestamp: new Date().toISOString(),
         engineLabel: 'Info Sistem',
       };
@@ -723,8 +687,7 @@ export default function App() {
   };
 
   const activeEngineMeta = AI_ENGINES[activeEngine];
-  const engineReadyOffline = isModelCachedOffline(activeEngine);
-  const offlineReady = swReady || engineReadyOffline;
+  const offlineReady = swReady || true;
 
   return (
     <div
@@ -839,16 +802,6 @@ export default function App() {
                   <MessageSquarePlus className="h-4 w-4" />
                   <span className="hidden xl:inline">Baru</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setModelSheetOpen(true)}
-                  title="Pengaturan Model AI Lokal"
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
-                >
-                  <Cpu className="h-4 w-4" />
-                  <span className="hidden xl:inline">Model</span>
-                </button>
               </>
             )}
 
@@ -938,13 +891,9 @@ export default function App() {
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={() => setModelSheetOpen(true)}
-                className="font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-[#2B4ACB] dark:text-slate-300 dark:decoration-slate-700 dark:hover:text-[#5C7CFA]"
-              >
+              <span className="font-medium text-slate-700 dark:text-slate-300">
                 {activeEngineMeta.shortName}
-              </button>
+              </span>
             </div>
           </div>
 
@@ -963,22 +912,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Model loading bar if loading directly during chat */}
-          {modelState.status === 'loading' && (
-            <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#161B22]">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span className="truncate pr-2">{modelState.progressText}</span>
-                <span className="font-mono tabular-nums">{modelState.progress}%</span>
-              </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                <div
-                  className="h-full rounded-full bg-[#2B4ACB] transition-all duration-200 dark:bg-[#5C7CFA]"
-                  style={{ width: `${modelState.progress}%` }}
-                />
-              </div>
-            </div>
-          )}
-
           {/* Empty State or Chat Messages */}
           {messages.length === 0 ? (
             <div className="flex flex-1 flex-col justify-center py-6">
@@ -987,7 +920,7 @@ export default function App() {
                   AI Lokal Pribadi di Perangkat Anda
                 </h1>
                 <p className="mt-2.5 text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-                  Seluruh percakapan diproses langsung di HP atau Laptop tanpa mengirim data ke server luar. Simpan obrolan ke file <span className="font-mono text-xs">.json</span> / <span className="font-mono text-xs">.aichat</span> dan buka kembali kapan saja untuk melanjutkan chat secara offline.
+                  Seluruh percakapan diproses langsung melalui <strong>Mode Ringan Instan</strong> di HP atau Laptop tanpa mengirim data ke server luar. Simpan obrolan ke file <span className="font-mono text-xs">.json</span> / <span className="font-mono text-xs">.aichat</span> dan buka kembali kapan saja untuk melanjutkan chat secara offline.
                 </p>
 
                 <div className="mt-6 flex flex-wrap gap-2.5">
@@ -1009,14 +942,6 @@ export default function App() {
                       <span>Riwayat Pesan ({sessions.length})</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setModelSheetOpen(true)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
-                  >
-                    <Cpu className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                    <span>Pilih Mesin AI ({activeEngineMeta.shortName})</span>
-                  </button>
                 </div>
 
                 <div className="mt-8 border-t border-slate-200/80 pt-5 dark:border-slate-800">
@@ -1190,23 +1115,6 @@ export default function App() {
         activeSessionId={activeSessionId}
         onSelectSession={(session) => void handleSelectHistorySession(session)}
         onConfirmDeleteSession={handleConfirmDeleteSession}
-      />
-
-      <ModelSheet
-        open={modelSheetOpen}
-        onClose={() => setModelSheetOpen(false)}
-        activeEngine={activeEngine}
-        onSelectEngine={(id) => {
-          setActiveEngine(id);
-          setModelState((prev) => ({
-            ...prev,
-            errorMessage: undefined,
-            cachedOffline: isModelCachedOffline(id),
-          }));
-        }}
-        modelState={modelState}
-        onPreloadModel={handlePreloadModel}
-        isOnline={isOnline}
       />
 
       <SaveChatSheet

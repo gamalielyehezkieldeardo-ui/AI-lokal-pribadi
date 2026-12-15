@@ -134,7 +134,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ tab, onSelectTab }) => {
               <strong>AI Lokal Pribadi</strong> adalah aplikasi web progresif (PWA) berbasis peramban yang dirancang agar pengguna di Indonesia dapat berinteraksi dengan asisten AI secara cepat, hemat kuota, dan tetap berjalan meskipun perangkat dalam keadaan <strong>100% offline</strong>.
             </p>
             <p>
-              Berbeda dengan layanan obrolan berbasis cloud yang mewajibkan akun serta mengunggah seluruh riwayat percakapan ke server eksternal, AI Lokal Pribadi memproses jawaban langsung di dalam perangkat pengguna (HP Android/iOS maupun Laptop Windows, Linux, dan macOS) melalui mesin JavaScript lokal dan dukungan WebAssembly (WASM) yang kompatibel di Google Chrome, Mozilla Firefox, Microsoft Edge, serta Safari.
+              Berbeda dengan layanan obrolan berbasis cloud yang mewajibkan akun serta mengunggah seluruh riwayat percakapan ke server eksternal, AI Lokal Pribadi memproses jawaban langsung di dalam perangkat pengguna (HP Android/iOS maupun Laptop Windows, Linux, dan macOS) melalui <strong>Mode Ringan Instan</strong> berbahasa Indonesia yang kompatibel di Google Chrome, Mozilla Firefox, Microsoft Edge, serta Safari.
             </p>
           </section>
 
@@ -153,7 +153,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ tab, onSelectTab }) => {
                 02. Mode Offline Total & PWA
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                Setelah dibuka atau diinstal ke layar utama sebagai PWA, aset aplikasi dan model lokal tersimpan dalam cache peramban sehingga tetap siap menjawab di perjalanan, area tanpa sinyal, atau mode pesawat.
+                Setelah dibuka atau diinstal ke layar utama sebagai PWA, aset aplikasi dan <strong>Mode Ringan Instan</strong> langsung tersimpan dalam cache peramban sehingga tetap siap menjawab di perjalanan, area tanpa sinyal, atau mode pesawat.
               </p>
             </div>
           </section>
@@ -207,7 +207,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ tab, onSelectTab }) => {
                 1. Privasi Percakapan dan Penyimpanan Lokal
               </h2>
               <p>
-                Di <strong>AI Lokal Pribadi</strong>, privasi percakapan Anda adalah prioritas utama. Seluruh pesan yang Anda ketikkan, jawaban yang dihasilkan oleh mesin AI lokal, serta file obrolan (<code className="font-mono text-xs">.json</code>, <code className="font-mono text-xs">.aichat</code>, <code className="font-mono text-xs">.txt</code>) diproses dan disimpan <strong>hanya di perangkat Anda sendiri</strong> (menggunakan penyimpanan peramban seperti IndexedDB, localStorage, OPFS, atau file yang Anda unduh). Kami tidak mengumpulkan, membaca, atau menyimpan isi percakapan pribadi Anda di server kami.
+                Di <strong>AI Lokal Pribadi</strong>, privasi percakapan Anda adalah prioritas utama. Seluruh pesan yang Anda ketikkan, jawaban yang dihasilkan oleh <strong>Mode Ringan Instan</strong>, serta file obrolan (<code className="font-mono text-xs">.json</code>, <code className="font-mono text-xs">.aichat</code>, <code className="font-mono text-xs">.txt</code>) diproses dan disimpan <strong>hanya di perangkat Anda sendiri</strong> (menggunakan penyimpanan peramban seperti IndexedDB, localStorage, OPFS, atau file yang Anda unduh). Kami tidak mengumpulkan, membaca, atau menyimpan isi percakapan pribadi Anda di server kami.
               </p>
             </section>
 
@@ -316,7 +316,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ tab, onSelectTab }) => {
                 2. Penafian (Disclaimer) Hasil Jawaban AI Lokal
               </h2>
               <p>
-                Seluruh respons yang dihasilkan oleh asisten AI lokal pada aplikasi ini ditujukan untuk bantuan produktivitas, ringkasan catatan, kalkulasi cepat, serta referensi umum secara offline. Hasil jawaban tidak dimaksudkan sebagai pengganti nasihat profesional di bidang medis, hukum, keuangan, maupun keputusan kritis lainnya. Pengguna bertanggung jawab memverifikasi ulang setiap informasi penting sebelum mengambil keputusan.
+                Seluruh respons yang dihasilkan oleh <strong>Mode Ringan Instan</strong> pada aplikasi ini ditujukan untuk bantuan produktivitas, ringkasan catatan, kalkulasi cepat, serta referensi umum secara offline. Hasil jawaban tidak dimaksudkan sebagai pengganti nasihat profesional di bidang medis, hukum, keuangan, maupun keputusan kritis lainnya. Pengguna bertanggung jawab memverifikasi ulang setiap informasi penting sebelum mengambil keputusan.
               </p>
             </section>
 
@@ -434,7 +434,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ tab, onSelectTab }) => {
                 </div>
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  <span>Dukungan Aplikasi PWA, File Chat & Kebijakan</span>
+                  <span>Dukungan Mode Ringan Instan, PWA & File Chat</span>
                 </div>
               </div>
             </div>
@@ -484,7 +484,7 @@ export const InfoPages: React.FC<InfoPagesProps> = ({ tab, onSelectTab }) => {
                   className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-[#2B4ACB] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-[#0D1117] dark:text-white dark:focus:border-[#5C7CFA] dark:focus:bg-[#0D1117]"
                 >
                   <option value="Pertanyaan Umum">Pertanyaan Umum</option>
-                  <option value="Bantuan AI Offline & File Chat">Bantuan AI Offline & File Chat</option>
+                  <option value="Bantuan Mode Ringan Instan & File Chat">Bantuan Mode Ringan Instan & File Chat</option>
                   <option value="Kebijakan Privasi & Google AdSense">Kebijakan Privasi & Google AdSense</option>
                   <option value="Laporan Bug & Saran Fitur">Laporan Bug & Saran Fitur</option>
                 </select>
