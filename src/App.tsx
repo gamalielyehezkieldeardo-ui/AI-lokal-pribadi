@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { HistorySheet } from './components/HistorySheet';
-import { InfoPages, SITE_TABS, SiteFooter, type SiteTab } from './components/InfoPages';
 import { MessageContent } from './components/MessageContent';
 import { PWAInstallButton } from './components/PWAInstallModal';
 import { SaveChatSheet } from './components/SaveChatSheet';
@@ -68,12 +67,6 @@ interface NoticeBanner {
 
 function createSessionId(): string {
   return `sesi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function resolveTabFromHash(hash: string): SiteTab {
-  const normalized = hash.trim().toLowerCase();
-  const matched = SITE_TABS.find((t) => t.hash === normalized);
-  return matched ? matched.id : 'beranda';
 }
 
 export default function App() {
@@ -147,42 +140,13 @@ export default function App() {
   const [autoSaveHandle, setAutoSaveHandle] = useState<FileSystemFileHandleLike | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<SiteTab>(() =>
-    resolveTabFromHash(typeof window !== 'undefined' ? window.location.hash : '')
-  );
   const [historySheetOpen, setHistorySheetOpen] = useState(false);
   const [saveSheetOpen, setSaveSheetOpen] = useState(false);
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
 
-  const mainScrollRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  const handleSelectTab = useCallback((nextTab: SiteTab) => {
-    setActiveTab(nextTab);
-    const meta = SITE_TABS.find((t) => t.id === nextTab);
-    if (meta && typeof window !== 'undefined') {
-      const targetHash = nextTab === 'beranda' ? '' : meta.hash;
-      if (window.location.hash !== targetHash) {
-        window.history.replaceState(null, '', targetHash || window.location.pathname);
-      }
-      document.title = meta.pageTitle;
-    }
-    mainScrollRef.current?.scrollTo({ top: 0 });
-  }, []);
-
-  useEffect(() => {
-    const onHashChange = () => {
-      const tab = resolveTabFromHash(window.location.hash);
-      setActiveTab(tab);
-      const meta = SITE_TABS.find((t) => t.id === tab);
-      if (meta) document.title = meta.pageTitle;
-    };
-    onHashChange();
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
 
   const showNotice = useCallback((tone: NoticeBanner['tone'], text: string) => {
     const id = Date.now();
@@ -351,7 +315,6 @@ export default function App() {
             ]
           : [];
 
-        handleSelectTab('beranda');
         setActiveSessionId(nextSessionId);
         setMessages(parsed.messages);
         setActiveFilename(file.name);
@@ -712,11 +675,7 @@ export default function App() {
       <header className="shrink-0 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#161B22]/90">
         <div className="mx-auto flex h-14 max-w-[1140px] items-center justify-between gap-4 px-3 sm:px-5">
           {/* Zone 1: Brand Title */}
-          <button
-            type="button"
-            onClick={() => handleSelectTab('beranda')}
-            className="flex min-w-0 items-center gap-2 text-left whitespace-nowrap shrink-0"
-          >
+          <div className="flex min-w-0 items-center gap-2 text-left whitespace-nowrap shrink-0">
             <img
               src="/icon.svg"
               alt="Ikon AI Lokal"
@@ -725,85 +684,51 @@ export default function App() {
             <span className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
               AI Lokal
             </span>
-          </button>
+          </div>
 
-          {/* Zone 2: Desktop Primary Tabs (Beranda + AdSense Mandatory Pages) */}
-          <nav
-            aria-label="Navigasi halaman utama"
-            className="hidden lg:flex items-center gap-5"
-          >
-            {SITE_TABS.map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelectTab(item.id)}
-                  className={`relative inline-flex h-14 items-center text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'text-[#2B4ACB] dark:text-[#5C7CFA]'
-                      : 'text-slate-600 hover:text-slate-900 hover:underline hover:underline-offset-4 dark:text-slate-300 dark:hover:text-white'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#2B4ACB] dark:bg-[#5C7CFA]"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Actions */}
+          {/* Zone 2: Actions */}
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            {activeTab === 'beranda' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setHistorySheetOpen(true)}
-                  title="Riwayat Pesan & Hapus"
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
-                >
-                  <History className="h-4 w-4" />
-                  <span className="hidden xl:inline">
-                    Riwayat{sessions.length > 0 ? ` (${sessions.length})` : ''}
-                  </span>
-                </button>
+            <button
+              type="button"
+              onClick={() => setHistorySheetOpen(true)}
+              title="Riwayat Pesan & Hapus"
+              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+            >
+              <History className="h-4 w-4" />
+              <span className="hidden xl:inline">
+                Riwayat{sessions.length > 0 ? ` (${sessions.length})` : ''}
+              </span>
+            </button>
 
-                <button
-                  type="button"
-                  onClick={() => void handleOpenFileClick()}
-                  title="Buka & Lanjutkan File Chat (.json, .aichat, .txt)"
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
-                >
-                  <FolderOpen className="h-4 w-4" />
-                  <span className="hidden xl:inline">Buka File</span>
-                </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenFileClick()}
+              title="Buka & Lanjutkan File Chat (.json, .aichat, .txt)"
+              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+            >
+              <FolderOpen className="h-4 w-4" />
+              <span className="hidden xl:inline">Buka File</span>
+            </button>
 
-                <button
-                  type="button"
-                  onClick={() => setSaveSheetOpen(true)}
-                  title="Simpan Chat ke File Perangkat"
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
-                >
-                  <Save className="h-4 w-4" />
-                  <span className="hidden xl:inline">Simpan</span>
-                </button>
+            <button
+              type="button"
+              onClick={() => setSaveSheetOpen(true)}
+              title="Simpan Chat ke File Perangkat"
+              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+            >
+              <Save className="h-4 w-4" />
+              <span className="hidden xl:inline">Simpan</span>
+            </button>
 
-                <button
-                  type="button"
-                  onClick={handleNewChat}
-                  title="Mulai Chat Baru"
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
-                >
-                  <MessageSquarePlus className="h-4 w-4" />
-                  <span className="hidden xl:inline">Baru</span>
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              onClick={handleNewChat}
+              title="Mulai Chat Baru"
+              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+              <span className="hidden xl:inline">Baru</span>
+            </button>
 
             <button
               type="button"
@@ -820,45 +745,9 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile & Tablet Horizontal Tab Bar */}
-      <nav
-        aria-label="Menu tab halaman"
-        className="flex lg:hidden shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-200/80 bg-white/95 px-3 dark:border-slate-800 dark:bg-[#161B22]/95"
-      >
-        {SITE_TABS.map((item) => {
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => handleSelectTab(item.id)}
-              className={`relative inline-flex min-h-[40px] items-center px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                isActive
-                  ? 'text-[#2B4ACB] dark:text-[#5C7CFA]'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <span>{item.label}</span>
-              {isActive && (
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-[#2B4ACB] dark:bg-[#5C7CFA]"
-                />
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      {activeTab !== 'beranda' ? (
-        <main ref={mainScrollRef} className="relative flex-1 overflow-y-auto">
-          <InfoPages tab={activeTab} onSelectTab={handleSelectTab} />
-        </main>
-      ) : (
-        <>
-          {/* Main Scrollable Chat Workspace (Beranda) */}
-          <main ref={mainScrollRef} className="relative flex-1 overflow-y-auto">
-            <div className="mx-auto flex min-h-full max-w-[860px] flex-col px-3 py-4 sm:px-5">
+      {/* Main Scrollable Chat Workspace */}
+      <main className="relative flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full max-w-[860px] flex-col px-3 py-4 sm:px-5">
           {/* Clean Unboxed Metadata Strip (Active File + Offline Readiness + Engine) */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-200/70 pb-3 text-xs text-slate-600 dark:border-slate-800/80 dark:text-slate-400">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -962,7 +851,6 @@ export default function App() {
                   </div>
                 </div>
 
-                <SiteFooter onSelectTab={handleSelectTab} />
               </div>
             </div>
           ) : (
@@ -1104,8 +992,6 @@ export default function App() {
           </form>
         </div>
       </footer>
-        </>
-      )}
 
       {/* Modals / Bottom Sheets */}
       <HistorySheet
