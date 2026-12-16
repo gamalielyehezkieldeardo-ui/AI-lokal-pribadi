@@ -23,7 +23,7 @@ import { HistorySheet } from './components/HistorySheet';
 import { MessageContent } from './components/MessageContent';
 import { PWAInstallButton } from './components/PWAInstallModal';
 import { SaveChatSheet } from './components/SaveChatSheet';
-import { useOnlineStatus, useServiceWorkerOfflineReady } from './hooks/usePWAInstall';
+import { useOnlineStatus, usePWAInstall, useServiceWorkerOfflineReady } from './hooks/usePWAInstall';
 import {
   getDeviceMemoryInfo,
   isModelCachedOffline,
@@ -99,6 +99,7 @@ function getInitialEngine(): AiEngineId {
 export default function App() {
   const isOnline = useOnlineStatus();
   const swReady = useServiceWorkerOfflineReady();
+  const pwa = usePWAInstall();
   const memoryInfo = getDeviceMemoryInfo();
 
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -961,7 +962,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleActivateModel()}
-              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#2B4ACB] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB] whitespace-nowrap"
+              className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-[#2B4ACB] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB] sm:w-auto sm:whitespace-nowrap"
             >
               <Download className="h-4 w-4 shrink-0" />
               <span>
@@ -1020,7 +1021,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-[100dvh] flex-col overflow-hidden bg-[#F8F9FA] text-slate-900 dark:bg-[#0D1117] dark:text-[#E6EDF3]"
+      className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#F8F9FA] text-slate-900 dark:bg-[#0D1117] dark:text-[#E6EDF3]"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -1039,7 +1040,7 @@ export default function App() {
 
       {/* Top Bar: Compact 56px single-row header */}
       <header className="shrink-0 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-[#161B22]/90">
-        <div className="mx-auto flex h-14 max-w-[1140px] items-center justify-between gap-4 px-3 sm:px-5">
+        <div className="mx-auto flex h-14 max-w-[1140px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
           {/* Zone 1: Brand Title */}
           <div className="flex min-w-0 items-center gap-2 text-left whitespace-nowrap shrink-0">
             <img
@@ -1047,21 +1048,22 @@ export default function App() {
               alt="Local AI icon"
               className="h-7 w-7 shrink-0 rounded-lg"
             />
-            <span className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            <span className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base whitespace-nowrap">
               Local AI
             </span>
           </div>
 
           {/* Zone 2: Actions */}
-          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+          <div className="flex min-w-0 shrink-0 items-center gap-0.5 sm:gap-1">
             <button
               type="button"
               onClick={() => setHistorySheetOpen(true)}
               title="Saved Chat History & Delete"
-              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+              aria-label="Saved Chat History"
+              className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
-              <History className="h-4 w-4" />
-              <span className="hidden xl:inline">
+              <History className="h-4 w-4 shrink-0" />
+              <span className="hidden lg:inline">
                 History{sessions.length > 0 ? ` (${sessions.length})` : ''}
               </span>
             </button>
@@ -1070,30 +1072,33 @@ export default function App() {
               type="button"
               onClick={() => void handleOpenFileClick()}
               title="Open & Continue Chat File (.json, .aichat, .txt)"
-              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+              aria-label="Open Chat File"
+              className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
-              <FolderOpen className="h-4 w-4" />
-              <span className="hidden xl:inline">Open File</span>
+              <FolderOpen className="h-4 w-4 shrink-0" />
+              <span className="hidden lg:inline">Open File</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSaveSheetOpen(true)}
               title="Save Chat to Device File"
-              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+              aria-label="Save Chat"
+              className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
-              <Save className="h-4 w-4" />
-              <span className="hidden xl:inline">Save</span>
+              <Save className="h-4 w-4 shrink-0" />
+              <span className="hidden lg:inline">Save</span>
             </button>
 
             <button
               type="button"
               onClick={handleNewChat}
               title="Start New Chat"
-              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
+              aria-label="Start New Chat"
+              className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
-              <MessageSquarePlus className="h-4 w-4" />
-              <span className="hidden xl:inline">New</span>
+              <MessageSquarePlus className="h-4 w-4 shrink-0" />
+              <span className="hidden lg:inline">New</span>
             </button>
 
             <button
@@ -1101,23 +1106,26 @@ export default function App() {
               onClick={() => setIsDark((prev) => !prev)}
               aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
               title={isDark ? 'Light Theme' : 'Dark Theme'}
-              className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white shrink-0"
+              className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] shrink-0"
             >
-              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {isDark ? <Sun className="h-4 w-4 shrink-0" /> : <Moon className="h-4 w-4 shrink-0" />}
             </button>
 
-            <PWAInstallButton />
+            <PWAInstallButton pwa={pwa} variant="header" />
           </div>
         </div>
       </header>
 
       {/* Main Scrollable Chat Workspace */}
-      <main className="relative flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full max-w-[860px] flex-col px-3 py-4 sm:px-5">
+      <main className="relative flex-1 overflow-x-hidden overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-[920px] flex-col px-3.5 py-4 sm:px-6">
+          {/* Mobile Install Banner (Zero horizontal scroll, thumb-friendly) */}
+          <PWAInstallButton pwa={pwa} variant="mobile-bar" />
+
           {/* Clean Unboxed Metadata Strip */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-200/70 pb-3 text-xs text-slate-600 dark:border-slate-800/80 dark:text-slate-400">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 truncate font-mono text-slate-800 dark:text-slate-200">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <span className="inline-flex min-w-0 max-w-[230px] sm:max-w-[340px] items-center gap-1.5 font-mono text-slate-800 dark:text-slate-200">
                 <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#2B4ACB] dark:text-[#5C7CFA]" />
                 <span className="truncate">Active File: {activeFilename}</span>
               </span>
@@ -1131,7 +1139,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <span
                 className={`inline-flex items-center gap-1 font-medium tabular-nums ${
                   isModelReady
@@ -1141,21 +1149,21 @@ export default function App() {
                     : 'text-[#2B4ACB] dark:text-[#5C7CFA]'
                 }`}
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                 <span>{statusLabel}</span>
               </span>
               {!isOnline && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
-                    <WifiOff className="h-3.5 w-3.5" />
+                    <WifiOff className="h-3.5 w-3.5 shrink-0" />
                     <span>Offline Mode</span>
                   </span>
                 </>
               )}
               <span aria-hidden="true">·</span>
               <label className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
-                <Cpu className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                 <select
                   aria-label="Select local AI model"
                   value={activeEngine}
@@ -1278,7 +1286,7 @@ export default function App() {
                     className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     <div
-                      className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-4 py-3 ${
+                      className={`min-w-0 max-w-[92%] sm:max-w-[82%] rounded-2xl px-4 py-3 ${
                         isUser
                           ? 'rounded-br-xs bg-[#2B4ACB] text-white dark:bg-[#3B5BDB]'
                           : 'rounded-bl-xs border border-slate-200 bg-white text-slate-900 dark:border-slate-800 dark:bg-[#161B22] dark:text-[#E6EDF3]'
@@ -1371,7 +1379,7 @@ export default function App() {
 
       {/* Bottom Thumb-Zone Composer */}
       <footer className="shrink-0 border-t border-slate-200/80 bg-white/95 pt-2.5 pb-safe dark:border-slate-800 dark:bg-[#161B22]/95">
-        <div className="mx-auto max-w-[860px] px-3 sm:px-5">
+        <div className="mx-auto w-full max-w-[920px] px-3.5 sm:px-6">
           <form
             onSubmit={(e) => {
               e.preventDefault();

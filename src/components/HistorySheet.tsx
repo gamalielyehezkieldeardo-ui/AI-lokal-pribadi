@@ -104,14 +104,14 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                         onSelectSession(session);
                         onClose();
                       }}
-                      className="min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B4ACB]"
+                      className="min-w-0 flex-1 overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B4ACB]"
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="max-w-full truncate font-mono text-sm font-semibold text-slate-900 dark:text-white">
                           {session.filename}
                         </span>
                         {isActive && (
-                          <span className="text-xs font-semibold text-[#2B4ACB] dark:text-[#5C7CFA]">
+                          <span className="shrink-0 text-xs font-semibold text-[#2B4ACB] dark:text-[#5C7CFA]">
                             · Currently Open
                           </span>
                         )}

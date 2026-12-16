@@ -1,7 +1,7 @@
 // Service Worker — Local Private AI (LaMini-Flan-T5 & Flan-T5 Small)
 // Anti-stale cache: automatically removes older cache versions and claims active clients.
 
-const CACHE_NAME = 'ai-lokal-pribadi-v13-t5';
+const CACHE_NAME = 'ai-lokal-pribadi-v14-ui';
 const MODEL_WEIGHT_CACHE_NAME = 'transformers-cache';
 
 declare global {
