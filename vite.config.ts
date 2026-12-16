@@ -6,7 +6,14 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const buildId =
+    process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 8) ||
+    new Date().toISOString().replace(/[:.]/g, '-');
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -62,7 +69,9 @@ export default defineConfig(() => {
           ],
         } as Record<string, unknown>,
         workbox: {
+          cacheId: 'ai-lokal-pribadi',
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/sitemap\.xml$/, /^\/robots\.txt$/],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           cleanupOutdatedCaches: true,

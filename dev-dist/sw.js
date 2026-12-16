@@ -78,49 +78,13 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "0.haesa8ar158"
+    "revision": "0.0lkb3gi34bo"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
     allowlist: [/^\/$/],
     denylist: [/^\/sitemap\.xml$/, /^\/robots\.txt$/]
   }));
-  workbox.registerRoute(/^https:\/\/cdn\.jsdelivr\.net\/.*/i, new workbox.CacheFirst({
-    "cacheName": "transformers-cdn-cache",
-    plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 80,
-      maxAgeSeconds: 31536000
-    }), new workbox.CacheableResponsePlugin({
-      statuses: [0, 200]
-    })]
-  }), 'GET');
-  workbox.registerRoute(/^https:\/\/huggingface\.co\/.*/i, new workbox.CacheFirst({
-    "cacheName": "hf-model-cache",
-    plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 120,
-      maxAgeSeconds: 31536000
-    }), new workbox.CacheableResponsePlugin({
-      statuses: [0, 200]
-    })]
-  }), 'GET');
-  workbox.registerRoute(/^https:\/\/.*\.hf\.co\/.*/i, new workbox.CacheFirst({
-    "cacheName": "hf-lfs-cache",
-    plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 120,
-      maxAgeSeconds: 31536000
-    }), new workbox.CacheableResponsePlugin({
-      statuses: [0, 200]
-    })]
-  }), 'GET');
-  workbox.registerRoute(/^https:\/\/cdn-lfs.*\.huggingface\.co\/.*/i, new workbox.CacheFirst({
-    "cacheName": "hf-cdn-lfs-cache",
-    plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 120,
-      maxAgeSeconds: 31536000
-    }), new workbox.CacheableResponsePlugin({
-      statuses: [0, 200]
-    })]
-  }), 'GET');
   workbox.registerRoute(/^https:\/\/fonts\.googleapis\.com\/.*/i, new workbox.CacheFirst({
     "cacheName": "google-fonts-cache",
     plugins: [new workbox.ExpirationPlugin({

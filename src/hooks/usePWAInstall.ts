@@ -113,30 +113,104 @@ export function useOnlineStatus(): boolean {
   return isOnline;
 }
 
+declare const __APP_BUILD_ID__: string;
+
+const LEGACY_CACHE_NAMES = [
+  'transformers-cdn-cache',
+  'hf-model-cache',
+  'hf-lfs-cache',
+  'hf-cdn-lfs-cache',
+];
+
+async function cleanupObsoleteCaches(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  try {
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter(
+          (key) =>
+            LEGACY_CACHE_NAMES.includes(key) ||
+            key.startsWith('workbox-precache-v2')
+        )
+        .map((key) => caches.delete(key))
+    );
+  } catch {
+    // Ignore cache cleanup errors
+  }
+}
+
 export function useServiceWorkerOfflineReady() {
   const [swReady, setSwReady] = useState(false);
 
   useEffect(() => {
+    void cleanupObsoleteCaches();
     if (!('serviceWorker' in navigator)) return;
+
+    // Attach build ID so every production build updates the precache manifest hash in sw.js
+    document.documentElement.dataset.appBuild =
+      typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev';
+
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swRegistration: ServiceWorkerRegistration | undefined;
+    let isReloading = false;
+
+    const triggerUpdateCheck = () => {
+      if (!navigator.onLine || !swRegistration) return;
+      void swRegistration.update().catch(() => {
+        // Ignore transient network errors when checking SW update
+      });
+    };
+
+    const handleControllerChange = () => {
+      if (!hadController || isReloading) return;
+      isReloading = true;
+      window.location.reload();
+    };
+
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
 
     const updateSW = registerSW({
       immediate: true,
       onOfflineReady() {
         setSwReady(true);
       },
-      onRegisteredSW() {
+      onNeedRefresh() {
+        void updateSW(true);
+      },
+      onRegisteredSW(_swUrl, registration) {
         setSwReady(true);
+        swRegistration = registration;
+        triggerUpdateCheck();
       },
     });
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerUpdateCheck();
+      }
+    };
+
+    window.addEventListener('online', triggerUpdateCheck);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(triggerUpdateCheck, 30 * 60 * 1000);
+
     navigator.serviceWorker.ready
-      .then(() => setSwReady(true))
+      .then((reg) => {
+        setSwReady(true);
+        if (!swRegistration) {
+          swRegistration = reg;
+        }
+      })
       .catch(() => {
         // Ignore registration errors in restricted contexts
       });
 
     return () => {
-      void updateSW;
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      window.removeEventListener('online', triggerUpdateCheck);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
     };
   }, []);
 
