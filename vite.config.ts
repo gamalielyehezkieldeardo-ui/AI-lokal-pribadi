@@ -18,6 +18,9 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
@@ -31,7 +34,7 @@ export default defineConfig(() => {
           name: 'AI Lokal Pribadi',
           short_name: 'AI Lokal',
           description:
-            'Asisten AI offline pribadi di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
+            'Asisten AI offline pribadi berbasis Gemma 3 270M (Lokal WASM) di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
           theme_color: '#2B4ACB',
           background_color: '#0D1117',
           display: 'standalone',
@@ -68,45 +71,9 @@ export default defineConfig(() => {
             },
           ],
         } as Record<string, unknown>,
-        workbox: {
-          cacheId: 'ai-lokal-pribadi',
+        injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/sitemap\.xml$/, /^\/robots\.txt$/],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: true,

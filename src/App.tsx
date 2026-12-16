@@ -1,15 +1,19 @@
 import {
+  AlertTriangle,
   Check,
   Copy,
+  Download,
   FileUp,
   FolderOpen,
   HardDrive,
   History,
+  Loader2,
   MessageSquarePlus,
   Moon,
   Save,
   SendHorizontal,
   ShieldCheck,
+  Square,
   Sun,
   WifiOff,
 } from 'lucide-react';
@@ -19,13 +23,20 @@ import { MessageContent } from './components/MessageContent';
 import { PWAInstallButton } from './components/PWAInstallModal';
 import { SaveChatSheet } from './components/SaveChatSheet';
 import { useOnlineStatus, useServiceWorkerOfflineReady } from './hooks/usePWAInstall';
-import { generateLocalAiReply } from './services/localAiEngine';
+import {
+  getDeviceMemoryInfo,
+  isGemmaCachedOffline,
+  isGemmaModelLoaded,
+  loadGemmaModel,
+  streamGemmaReply,
+} from './services/localAiEngine';
 import {
   AI_ENGINES,
   type AiEngineId,
   type ChatMessage,
   type ChatSessionRecord,
   type DownloadedFileRecord,
+  type GemmaRuntimeState,
 } from './types/chat';
 import {
   downloadTextFile,
@@ -54,9 +65,9 @@ const DRAFT_STORAGE_KEY = 'ai_lokal_active_draft_v2';
 const THEME_STORAGE_KEY = 'ai_lokal_theme_v1';
 
 const STARTER_PROMPTS = [
-  'Buatkan checklist rencana belajar minggu ini',
-  'Hitung (185000 * 3) - 15%',
-  'Ringkas: AI lokal Mode Ringan Instan berjalan langsung di perangkat menggunakan cache browser sehingga data tetap pribadi dan bisa menjawab tanpa internet.',
+  'Jelaskan secara singkat cara menjaga kesehatan mata saat bekerja di depan layar.',
+  'Buatkan 5 ide menu sarapan sehat yang praktis dan murah.',
+  'Bantu buatkan draf pesan sopan untuk menjadwalkan ulang rapat besok pagi.',
 ];
 
 interface NoticeBanner {
@@ -72,6 +83,7 @@ function createSessionId(): string {
 export default function App() {
   const isOnline = useOnlineStatus();
   const swReady = useServiceWorkerOfflineReady();
+  const memoryInfo = getDeviceMemoryInfo();
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
@@ -129,11 +141,23 @@ export default function App() {
   });
 
   const [createdAt, setCreatedAt] = useState<string>(() => new Date().toISOString());
-  const activeEngine: AiEngineId = 'instant-nlp';
+  const activeEngine: AiEngineId = 'gemma-3-270m-wasm';
+
+  const [gemmaState, setGemmaState] = useState<GemmaRuntimeState>({
+    status: isGemmaModelLoaded() ? 'ready' : 'checking',
+    progress: isGemmaModelLoaded() ? 100 : 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+    statusText: isGemmaModelLoaded()
+      ? 'Gemma Siap Offline'
+      : 'Memeriksa cache model Gemma...',
+    cachedOffline: isGemmaModelLoaded(),
+  });
 
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [inputText, setInputText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
@@ -147,6 +171,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const showNotice = useCallback((tone: NoticeBanner['tone'], text: string) => {
     const id = Date.now();
@@ -160,6 +185,74 @@ export default function App() {
     const list = await listChatSessions();
     setSessions(list);
   }, []);
+
+  // Check if Gemma .gguf is already cached in browser: auto-load silently if cached, otherwise wait for user confirmation
+  useEffect(() => {
+    let cancelled = false;
+    const initGemmaCacheCheck = async () => {
+      if (isGemmaModelLoaded()) {
+        if (!cancelled) {
+          setGemmaState({
+            status: 'ready',
+            progress: 100,
+            loadedBytes: 180 * 1024 * 1024,
+            totalBytes: 180 * 1024 * 1024,
+            statusText: 'Gemma Siap Offline',
+            cachedOffline: true,
+          });
+        }
+        return;
+      }
+
+      const cached = await isGemmaCachedOffline();
+      if (cancelled) return;
+
+      if (cached) {
+        try {
+          await loadGemmaModel((next) => {
+            if (!cancelled) setGemmaState(next);
+          });
+        } catch {
+          // Error state already set via loadGemmaModel callback
+        }
+      } else {
+        setGemmaState({
+          status: 'idle',
+          progress: 0,
+          loadedBytes: 0,
+          totalBytes: 0,
+          statusText: 'Menunggu konfirmasi unduhan (~180 MB)',
+          cachedOffline: false,
+        });
+      }
+    };
+
+    void initGemmaCacheCheck();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleActivateGemma = async () => {
+    if (
+      gemmaState.status === 'downloading' ||
+      gemmaState.status === 'loading' ||
+      gemmaState.status === 'ready'
+    ) {
+      return;
+    }
+
+    try {
+      await loadGemmaModel((next) => setGemmaState(next));
+      showNotice(
+        'success',
+        'Gemma 3 270M (Lokal WASM) aktif dan tersimpan di cache browser. Kunjungan berikutnya otomatis siap offline.'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengaktifkan Gemma 3 270M.';
+      showNotice('error', msg);
+    }
+  };
 
   // Load saved chat history & restore any bound auto-save handle on mount
   useEffect(() => {
@@ -196,7 +289,7 @@ export default function App() {
     }
   }, [activeSessionId, activeFilename, messages, downloadedFiles]);
 
-  // Keep IndexedDB history synced whenever messages or downloadedFiles update
+  // Keep IndexedDB history synced whenever messages or downloadedFiles update (wait until streaming ends to avoid excessive writes)
   const upsertSessionToHistory = useCallback(
     async (
       sessionId: string,
@@ -224,6 +317,7 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (isGenerating) return;
     if (messages.length > 0 || downloadedFiles.length > 0) {
       void upsertSessionToHistory(
         activeSessionId,
@@ -235,6 +329,7 @@ export default function App() {
       );
     }
   }, [
+    isGenerating,
     activeSessionId,
     activeFilename,
     messages,
@@ -244,10 +339,10 @@ export default function App() {
     upsertSessionToHistory,
   ]);
 
-  // Auto-scroll to newest message
+  // Auto-scroll to newest message or streaming chunk
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isGenerating]);
+  }, [messages, isGenerating]);
 
   // Auto-resize textarea
   useEffect(() => {
@@ -297,7 +392,7 @@ export default function App() {
         const parsed = parseImportedChatFile(file.name, text);
         const nextSessionId = createSessionId();
         const nextCreatedAt = parsed.createdAt || new Date().toISOString();
-        const nextEngine: AiEngineId = 'instant-nlp';
+        const nextEngine: AiEngineId = 'gemma-3-270m-wasm';
 
         const fileEntry: DownloadedFileRecord[] = handle
           ? [
@@ -350,7 +445,7 @@ export default function App() {
         showNotice('error', msg);
       }
     },
-    [activeEngine, showNotice, upsertSessionToHistory]
+    [showNotice, upsertSessionToHistory]
   );
 
   // PWA File Handlers API (window.launchQueue)
@@ -378,7 +473,6 @@ export default function App() {
         return;
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;
-        // SecurityError in iframe or restricted context -> fallback to <input type="file">
       }
     }
     fileInputRef.current?.click();
@@ -400,6 +494,7 @@ export default function App() {
   };
 
   const resetActiveWorkspace = useCallback(() => {
+    abortControllerRef.current?.abort();
     const freshId = createSessionId();
     setActiveSessionId(freshId);
     setMessages([]);
@@ -475,7 +570,6 @@ export default function App() {
         : serializeChatJson(defaultFilename, messages, activeEngine, createdAt);
     const mimeType = format === 'txt' ? 'text/plain' : 'application/json';
 
-    // Try File System Access API first so the app holds a real handle capable of deletion later
     if (supportsFileSystemAccess()) {
       try {
         const handle = await pickSaveFileHandle(defaultFilename, format);
@@ -498,11 +592,9 @@ export default function App() {
         }
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;
-        // SecurityError in iframe or unsupported -> fall back seamlessly to Blob download
       }
     }
 
-    // Universal fallback download (Firefox, Safari, iOS, or iframe preview)
     downloadTextFile(defaultFilename, content, mimeType);
     if (format !== 'txt') {
       setActiveFilename(defaultFilename);
@@ -557,10 +649,24 @@ export default function App() {
     }
   };
 
+  const handleStopGenerating = () => {
+    abortControllerRef.current?.abort();
+  };
+
   const handleSendMessage = async (overrideText?: string) => {
     const content = (overrideText ?? inputText).trim();
     if (!content || isGenerating) return;
 
+    if (gemmaState.status !== 'ready') {
+      showNotice(
+        'info',
+        'Silakan klik tombol "Unduh & Aktifkan Gemma (~180 MB)" terlebih dahulu sebelum mulai chat.'
+      );
+      return;
+    }
+
+    const activeMeta = AI_ENGINES[activeEngine];
+    const priorMessages = [...messages];
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -568,38 +674,60 @@ export default function App() {
       timestamp: new Date().toISOString(),
     };
 
-    const nextMessages = [...messages, userMsg];
-    setMessages(nextMessages);
+    const assistantId = `ai-${Date.now() + 1}`;
+    const placeholderAssistant: ChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      timestamp: new Date().toISOString(),
+      engineLabel: activeMeta.name,
+    };
+
+    setMessages([...priorMessages, userMsg, placeholderAssistant]);
     if (!overrideText) {
       setInputText('');
     }
     setIsGenerating(true);
+    setStreamingMessageId(assistantId);
 
     let currentFilename = activeFilename;
-    if (messages.length === 0 && activeFilename === 'obrolan-baru.json' && !autoSaveHandle) {
+    if (priorMessages.length === 0 && activeFilename === 'obrolan-baru.json' && !autoSaveHandle) {
       const slug = sanitizeBaseFilename(content.split(/\s+/).slice(0, 4).join('-'));
       currentFilename = `${slug}.json`;
       setActiveFilename(currentFilename);
     }
 
-    await syncAutoSaveFile(autoSaveHandle, nextMessages, currentFilename, activeEngine, createdAt);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let latestStreamedText = '';
+    const startedAt = performance.now();
 
     try {
-      const reply = await generateLocalAiReply({
+      const reply = await streamGemmaReply({
         prompt: content,
-        history: messages,
+        history: priorMessages,
+        abortSignal: controller.signal,
+        onToken: (partialText) => {
+          latestStreamedText = partialText;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, content: partialText } : m))
+          );
+        },
       });
 
-      const assistantMsg: ChatMessage = {
-        id: `ai-${Date.now()}`,
-        role: 'assistant',
-        content: reply.text,
-        timestamp: new Date().toISOString(),
-        engineLabel: reply.engineLabel,
-        durationMs: reply.durationMs,
-      };
-
-      const completedMessages = [...nextMessages, assistantMsg];
+      const completedMessages: ChatMessage[] = [
+        ...priorMessages,
+        userMsg,
+        {
+          id: assistantId,
+          role: 'assistant',
+          content: reply.text,
+          timestamp: new Date().toISOString(),
+          engineLabel: reply.engineLabel,
+          durationMs: reply.durationMs,
+        },
+      ];
       setMessages(completedMessages);
       await syncAutoSaveFile(
         autoSaveHandle,
@@ -609,26 +737,61 @@ export default function App() {
         createdAt
       );
     } catch (err) {
-      const errText =
-        err instanceof Error ? err.message : 'Terjadi kendala saat memproses jawaban lokal.';
-      const fallbackMsg: ChatMessage = {
-        id: `ai-err-${Date.now()}`,
-        role: 'assistant',
-        content: `Tidak dapat memproses pesan saat ini: ${errText}`,
-        timestamp: new Date().toISOString(),
-        engineLabel: 'Info Sistem',
-      };
-      const completedMessages = [...nextMessages, fallbackMsg];
-      setMessages(completedMessages);
-      await syncAutoSaveFile(
-        autoSaveHandle,
-        completedMessages,
-        currentFilename,
-        activeEngine,
-        createdAt
-      );
+      const isAborted =
+        (err instanceof Error && err.name === 'AbortError') || controller.signal.aborted;
+      const elapsed = Math.round(performance.now() - startedAt);
+
+      if (isAborted && latestStreamedText.trim().length > 0) {
+        const stoppedMessages: ChatMessage[] = [
+          ...priorMessages,
+          userMsg,
+          {
+            id: assistantId,
+            role: 'assistant',
+            content: `${latestStreamedText.trim()}\n\n_(Dihentikan oleh pengguna)_`,
+            timestamp: new Date().toISOString(),
+            engineLabel: activeMeta.name,
+            durationMs: elapsed,
+          },
+        ];
+        setMessages(stoppedMessages);
+        await syncAutoSaveFile(
+          autoSaveHandle,
+          stoppedMessages,
+          currentFilename,
+          activeEngine,
+          createdAt
+        );
+      } else {
+        const errText = isAborted
+          ? 'Pembuatan jawaban dibatalkan.'
+          : err instanceof Error
+          ? err.message
+          : 'Terjadi kendala saat memproses jawaban Gemma WASM.';
+        const fallbackMessages: ChatMessage[] = [
+          ...priorMessages,
+          userMsg,
+          {
+            id: assistantId,
+            role: 'assistant',
+            content: `Tidak dapat memproses pesan saat ini: ${errText}`,
+            timestamp: new Date().toISOString(),
+            engineLabel: activeMeta.name,
+          },
+        ];
+        setMessages(fallbackMessages);
+        await syncAutoSaveFile(
+          autoSaveHandle,
+          fallbackMessages,
+          currentFilename,
+          activeEngine,
+          createdAt
+        );
+      }
     } finally {
+      abortControllerRef.current = null;
       setIsGenerating(false);
+      setStreamingMessageId(null);
     }
   };
 
@@ -650,7 +813,105 @@ export default function App() {
   };
 
   const activeEngineMeta = AI_ENGINES[activeEngine];
-  const offlineReady = swReady || true;
+  const isModelReady = gemmaState.status === 'ready';
+  const isModelBusy =
+    gemmaState.status === 'downloading' ||
+    gemmaState.status === 'loading' ||
+    gemmaState.status === 'checking';
+
+  const statusLabel =
+    gemmaState.status === 'ready'
+      ? 'Gemma Siap Offline'
+      : gemmaState.status === 'downloading'
+      ? `Mengunduh (${gemmaState.progress}%)`
+      : gemmaState.status === 'loading'
+      ? 'Memuat Model...'
+      : gemmaState.status === 'checking'
+      ? 'Memeriksa Cache...'
+      : gemmaState.status === 'error'
+      ? 'Gagal Memuat'
+      : swReady
+      ? 'Siap Diunduh'
+      : 'Belum Aktif';
+
+  const renderActivationPanel = (compact = false) => {
+    if (isModelReady) return null;
+
+    return (
+      <div
+        className={`${
+          compact ? 'mb-4' : 'mt-6'
+        } rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#161B22]`}
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              {activeEngineMeta.name}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              Model AI berjalan 100% di CPU perangkat lewat WebAssembly dan disimpan otomatis ke
+              cache browser agar kunjungan berikutnya langsung siap offline tanpa unduh ulang.
+            </p>
+          </div>
+
+          {(gemmaState.status === 'idle' || gemmaState.status === 'error') && (
+            <button
+              type="button"
+              onClick={() => void handleActivateGemma()}
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#2B4ACB] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB] whitespace-nowrap"
+            >
+              <Download className="h-4 w-4 shrink-0" />
+              <span>Unduh &amp; Aktifkan Gemma (~180 MB)</span>
+            </button>
+          )}
+        </div>
+
+        {/* Low RAM Warning (< 4 GB) */}
+        {memoryInfo.isLowMemory && (
+          <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              Catatan perangkat: RAM terdeteksi di bawah 4 GB
+              {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}. Proses
+              pemuatan dan pembuatan jawaban model mungkin terasa agak lambat.
+            </span>
+          </div>
+        )}
+
+        {/* Progress Bar */}
+        {isModelBusy && (
+          <div className="mt-4">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 tabular-nums">
+              <span className="inline-flex items-center gap-2 truncate">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#2B4ACB] dark:text-[#5C7CFA]" />
+                <span className="truncate">{gemmaState.statusText}</span>
+              </span>
+              <span className="shrink-0 font-mono">{gemmaState.progress}%</span>
+            </div>
+            <div
+              className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
+              role="progressbar"
+              aria-valuenow={gemmaState.progress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="h-full rounded-full bg-[#2B4ACB] transition-all duration-300 dark:bg-[#5C7CFA]"
+                style={{ width: `${Math.max(4, gemmaState.progress)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Error feedback */}
+        {gemmaState.status === 'error' && gemmaState.errorMessage && (
+          <p className="mt-3 text-xs leading-relaxed text-rose-700 dark:text-rose-300">
+            {gemmaState.errorMessage}
+          </p>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -748,7 +1009,7 @@ export default function App() {
       {/* Main Scrollable Chat Workspace */}
       <main className="relative flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full max-w-[860px] flex-col px-3 py-4 sm:px-5">
-          {/* Clean Unboxed Metadata Strip (Active File + Offline Readiness + Engine) */}
+          {/* Clean Unboxed Metadata Strip */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-200/70 pb-3 text-xs text-slate-600 dark:border-slate-800/80 dark:text-slate-400">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 truncate font-mono text-slate-800 dark:text-slate-200">
@@ -766,9 +1027,17 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+              <span
+                className={`inline-flex items-center gap-1 font-medium tabular-nums ${
+                  isModelReady
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : gemmaState.status === 'error'
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-[#2B4ACB] dark:text-[#5C7CFA]'
+                }`}
+              >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                <span>{offlineReady ? 'Siap Offline' : 'Menyiapkan Cache'}</span>
+                <span>{statusLabel}</span>
               </span>
               {!isOnline && (
                 <>
@@ -781,7 +1050,7 @@ export default function App() {
               )}
               <span aria-hidden="true">·</span>
               <span className="font-medium text-slate-700 dark:text-slate-300">
-                {activeEngineMeta.shortName}
+                {activeEngineMeta.name}
               </span>
             </div>
           </div>
@@ -801,6 +1070,18 @@ export default function App() {
             </div>
           )}
 
+          {/* Low RAM notice even if model is already ready */}
+          {isModelReady && memoryInfo.isLowMemory && messages.length === 0 && (
+            <div className="mb-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                Perangkat terdeteksi memiliki RAM di bawah 4 GB
+                {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}; respons
+                model mungkin sedikit lebih lambat.
+              </span>
+            </div>
+          )}
+
           {/* Empty State or Chat Messages */}
           {messages.length === 0 ? (
             <div className="flex flex-1 flex-col justify-center py-6">
@@ -809,8 +1090,14 @@ export default function App() {
                   AI Lokal Pribadi di Perangkat Anda
                 </h1>
                 <p className="mt-2.5 text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-                  Seluruh percakapan diproses langsung melalui <strong>Mode Ringan Instan</strong> di HP atau Laptop tanpa mengirim data ke server luar. Simpan obrolan ke file <span className="font-mono text-xs">.json</span> / <span className="font-mono text-xs">.aichat</span> dan buka kembali kapan saja untuk melanjutkan chat secara offline.
+                  Ditenagai <strong>Gemma 3 270M (Lokal WASM)</strong> yang berjalan penuh di CPU
+                  HP maupun Laptop tanpa mengirim obrolan ke server mana pun. Simpan percakapan ke
+                  file <span className="font-mono text-xs">.json</span> /{' '}
+                  <span className="font-mono text-xs">.aichat</span> untuk dibuka dan dilanjutkan
+                  kapan saja.
                 </p>
+
+                {renderActivationPanel(false)}
 
                 <div className="mt-6 flex flex-wrap gap-2.5">
                   <button
@@ -819,7 +1106,7 @@ export default function App() {
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
                   >
                     <FileUp className="h-4 w-4 text-[#2B4ACB] dark:text-[#5C7CFA]" />
-                    <span>Buka & Lanjutkan File Chat</span>
+                    <span>Buka &amp; Lanjutkan File Chat</span>
                   </button>
                   {sessions.length > 0 && (
                     <button
@@ -835,28 +1122,33 @@ export default function App() {
 
                 <div className="mt-8 border-t border-slate-200/80 pt-5 dark:border-slate-800">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Coba mulai percakapan cepat
+                    {isModelReady
+                      ? 'Coba mulai percakapan dengan Gemma 3 270M'
+                      : 'Contoh percakapan (aktif setelah Gemma selesai diunduh)'}
                   </p>
                   <div className="mt-2.5 grid gap-2">
                     {STARTER_PROMPTS.map((prompt, idx) => (
                       <button
                         key={idx}
                         type="button"
+                        disabled={!isModelReady || isGenerating}
                         onClick={() => void handleSendMessage(prompt)}
-                        className="min-h-[44px] rounded-xl border border-slate-200/90 bg-white px-4 py-3 text-left text-sm text-slate-700 transition-colors hover:border-[#2B4ACB]/40 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#161B22] dark:text-slate-300 dark:hover:border-[#5C7CFA]/40 dark:hover:bg-slate-800/80"
+                        className="min-h-[44px] rounded-xl border border-slate-200/90 bg-white px-4 py-3 text-left text-sm text-slate-700 transition-colors hover:border-[#2B4ACB]/40 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-55 dark:border-slate-800 dark:bg-[#161B22] dark:text-slate-300 dark:hover:border-[#5C7CFA]/40 dark:hover:bg-slate-800/80"
                       >
                         {prompt}
                       </button>
                     ))}
                   </div>
                 </div>
-
               </div>
             </div>
           ) : (
             <div className="space-y-4 pb-4">
+              {!isModelReady && renderActivationPanel(true)}
+
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
+                const isThisStreaming = streamingMessageId === msg.id && isGenerating;
                 const timeStr = new Date(msg.timestamp).toLocaleTimeString('id-ID', {
                   hour: '2-digit',
                   minute: '2-digit',
@@ -878,8 +1170,13 @@ export default function App() {
                         <p className="whitespace-pre-wrap text-[15px] leading-relaxed break-words">
                           {msg.content}
                         </p>
-                      ) : (
+                      ) : msg.content ? (
                         <MessageContent content={msg.content} />
+                      ) : (
+                        <span className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>Gemma sedang menyusun jawaban...</span>
+                        </span>
                       )}
                     </div>
 
@@ -905,7 +1202,7 @@ export default function App() {
                           </span>
                         </>
                       )}
-                      {!isUser && (
+                      {!isUser && !isThisStreaming && msg.content && (
                         <>
                           <span aria-hidden="true">·</span>
                           <button
@@ -916,7 +1213,9 @@ export default function App() {
                             {copiedId === msg.id ? (
                               <>
                                 <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                                <span className="text-emerald-700 dark:text-emerald-400">Tersalin</span>
+                                <span className="text-emerald-700 dark:text-emerald-400">
+                                  Tersalin
+                                </span>
                               </>
                             ) : (
                               <>
@@ -931,14 +1230,6 @@ export default function App() {
                   </div>
                 );
               })}
-
-              {isGenerating && (
-                <div className="flex items-start">
-                  <div className="rounded-2xl rounded-bl-xs border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 dark:border-slate-800 dark:bg-[#161B22] dark:text-slate-300">
-                    Sedang memproses secara lokal...
-                  </div>
-                </div>
-              )}
 
               <div ref={chatEndRef} />
             </div>
@@ -976,19 +1267,36 @@ export default function App() {
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              placeholder="Ketik pesan offline... (Enter kirim · Shift+Enter baris baru)"
+              disabled={!isModelReady}
+              placeholder={
+                isModelReady
+                  ? 'Ketik pesan untuk Gemma 3 270M... (Enter kirim · Shift+Enter baris baru)'
+                  : 'Aktifkan Gemma 3 270M (~180 MB) terlebih dahulu di atas...'
+              }
               aria-label="Pesan untuk AI Lokal"
-              className="max-h-40 min-h-[44px] flex-1 resize-none rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] leading-snug text-slate-900 caret-[#2B4ACB] placeholder:text-slate-400 focus:border-[#2B4ACB] focus:bg-white focus:text-slate-900 focus:outline-none dark:border-slate-700 dark:bg-[#0D1117] dark:text-[#F0F6FC] dark:caret-[#5C7CFA] dark:placeholder:text-slate-500 dark:focus:border-[#5C7CFA] dark:focus:bg-[#0D1117] dark:focus:text-[#F0F6FC]"
+              className="max-h-40 min-h-[44px] flex-1 resize-none rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] leading-snug text-slate-900 caret-[#2B4ACB] placeholder:text-slate-400 focus:border-[#2B4ACB] focus:bg-white focus:text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-[#0D1117] dark:text-[#F0F6FC] dark:caret-[#5C7CFA] dark:placeholder:text-slate-500 dark:focus:border-[#5C7CFA] dark:focus:bg-[#0D1117] dark:focus:text-[#F0F6FC] dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
             />
-            <button
-              type="submit"
-              disabled={!inputText.trim() || isGenerating}
-              aria-label="Kirim pesan"
-              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#2B4ACB] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
-            >
-              <SendHorizontal className="h-4 w-4" />
-              <span className="hidden sm:inline">Kirim</span>
-            </button>
+            {isGenerating ? (
+              <button
+                type="button"
+                onClick={handleStopGenerating}
+                aria-label="Hentikan jawaban"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-rose-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-rose-700"
+              >
+                <Square className="h-4 w-4 fill-current" />
+                <span className="hidden sm:inline">Stop</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!isModelReady || !inputText.trim()}
+                aria-label="Kirim pesan"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#2B4ACB] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
+              >
+                <SendHorizontal className="h-4 w-4" />
+                <span className="hidden sm:inline">Kirim</span>
+              </button>
+            )}
           </form>
         </div>
       </footer>

@@ -115,12 +115,7 @@ export function useOnlineStatus(): boolean {
 
 declare const __APP_BUILD_ID__: string;
 
-const LEGACY_CACHE_NAMES = [
-  'transformers-cdn-cache',
-  'hf-model-cache',
-  'hf-lfs-cache',
-  'hf-cdn-lfs-cache',
-];
+const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v3-gemma-only';
 
 async function cleanupObsoleteCaches(): Promise<void> {
   if (typeof caches === 'undefined') return;
@@ -128,11 +123,7 @@ async function cleanupObsoleteCaches(): Promise<void> {
     const keys = await caches.keys();
     await Promise.all(
       keys
-        .filter(
-          (key) =>
-            LEGACY_CACHE_NAMES.includes(key) ||
-            key.startsWith('workbox-precache-v2')
-        )
+        .filter((key) => key !== CURRENT_SW_CACHE_NAME)
         .map((key) => caches.delete(key))
     );
   } catch {

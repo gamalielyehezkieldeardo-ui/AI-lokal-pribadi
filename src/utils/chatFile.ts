@@ -250,7 +250,7 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
           const payloadObj = Array.isArray(parsed) ? undefined : parsed;
           return {
             title: payloadObj?.title || baseTitle,
-            engine: 'instant-nlp',
+            engine: 'gemma-3-270m-wasm',
             createdAt: payloadObj?.createdAt,
             messages,
           };
