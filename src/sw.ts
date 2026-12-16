@@ -1,7 +1,7 @@
 // Service Worker AI Lokal Pribadi — Versi Gemma 3 270M (Lokal WASM)
 // Anti-stale cache: selalu bersihkan cache lama dan klaim klien aktif secara otomatis.
 
-const CACHE_NAME = 'ai-lokal-pribadi-v5-gemma-fix';
+const CACHE_NAME = 'ai-lokal-pribadi-v7-anti-loop';
 
 declare global {
   interface Window {

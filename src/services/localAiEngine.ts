@@ -10,6 +10,9 @@ const GEMMA_CACHED_FLAG_KEY = 'ai_lokal_gemma_270m_cached_v1';
 interface WllamaRawChunk {
   choices?: Array<{
     text?: string;
+    delta?: {
+      content?: string | null;
+    };
     finish_reason?: string | null;
   }>;
 }
@@ -18,6 +21,11 @@ interface WllamaCachedModelLike {
   url: string;
   size: number;
   validate?: () => string;
+}
+
+export interface GemmaChatTurn {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
 }
 
 interface WllamaInstanceLike {
@@ -34,14 +42,27 @@ interface WllamaInstanceLike {
       progressCallback?: (opts: { loaded: number; total: number }) => void;
     }
   ) => Promise<void>;
-  createCompletion: (options: {
-    prompt: string;
+  createChatCompletion: (options: {
+    messages: GemmaChatTurn[];
     stream: true;
     max_tokens?: number;
+    temperature?: number;
     temp?: number;
     top_p?: number;
     top_k?: number;
+    min_p?: number;
+    repeat_penalty?: number;
     penalty_repeat?: number;
+    repeat_last_n?: number;
+    penalty_last_n?: number;
+    presence_penalty?: number;
+    penalty_present?: number;
+    frequency_penalty?: number;
+    penalty_freq?: number;
+    dry_multiplier?: number;
+    dry_base?: number;
+    dry_allowed_length?: number;
+    dry_penalty_last_n?: number;
     stop?: string[];
     abortSignal?: AbortSignal;
     onData: (chunk: WllamaRawChunk) => void;
@@ -187,7 +208,7 @@ export async function loadGemmaModel(
       const meta = AI_ENGINES['gemma-3-270m-wasm'];
 
       await instance.loadModelFromUrl(GEMMA_MODEL_URL, {
-        n_ctx: meta.nCtx, // 1024 agar hemat RAM
+        n_ctx: meta.nCtx, // 2048 agar template chat & konteks cukup lega
         n_gpu_layers: 0, // 100% CPU WASM, tanpa bergantung WebGPU
         useCache: true,
         progressCallback: ({ loaded, total }) => {
@@ -247,52 +268,106 @@ function sanitizeGemmaOutput(rawText: string): string {
   return rawText
     .replace(/<end_of_turn>[\s\S]*$/i, '')
     .replace(/<eos>[\s\S]*$/i, '')
+    .replace(/<bos>/gi, '')
     .replace(/^<start_of_turn>model\s*/i, '')
+    .replace(/<start_of_turn>[\s\S]*$/i, '')
     .trimStart();
 }
 
-export function buildGemmaIndonesianPrompt(prompt: string, history: ChatMessage[]): string {
-  const recentHistory = history
-    .filter((m) => m.content.trim().length > 0)
-    .slice(-4);
-
-  const systemInstruction =
-    'Instruksi: Kamu adalah asisten AI Lokal Pribadi yang cerdas dan membantu. ' +
-    'Selalu jawab seluruh pertanyaan pengguna dalam Bahasa Indonesia yang natural, jelas, sopan, akurat, dan ringkas. ' +
-    'Jika pengguna bertanya dalam bahasa lain tetap jawab dalam Bahasa Indonesia kecuali diminta menerjemahkan.';
-
-  const turns: string[] = [];
-
-  if (recentHistory.length === 0) {
-    turns.push(
-      `<start_of_turn>user\n${systemInstruction}\n\nPertanyaan pengguna:\n${prompt.trim()}<end_of_turn>`
-    );
-  } else {
-    recentHistory.forEach((msg, index) => {
-      const cleanContent = msg.content.trim();
-      if (msg.role === 'user') {
-        if (index === 0) {
-          turns.push(
-            `<start_of_turn>user\n${systemInstruction}\n\n${cleanContent}<end_of_turn>`
-          );
-        } else {
-          turns.push(`<start_of_turn>user\n${cleanContent}<end_of_turn>`);
-        }
-      } else {
-        turns.push(`<start_of_turn>model\n${cleanContent}<end_of_turn>`);
-      }
-    });
-
-    const firstWasAssistant = recentHistory[0]?.role === 'assistant';
-    if (firstWasAssistant) {
-      turns.unshift(`<start_of_turn>user\n${systemInstruction}<end_of_turn>`);
-    }
-
-    turns.push(`<start_of_turn>user\n${prompt.trim()}<end_of_turn>`);
+function detectAndTrimRepetitionLoop(text: string): {
+  looped: boolean;
+  trimmed: string;
+} {
+  if (text.length < 48) {
+    return { looped: false, trimmed: text };
   }
 
-  turns.push('<start_of_turn>model\n');
-  return turns.join('\n');
+  // 1. Deteksi pengulangan frasa/pola beruntun di akhir teks (3x berturut-turut)
+  const tailRepeatMatch = text.match(/([\s\S]{6,80}?)\1{2,}$/);
+  if (tailRepeatMatch && typeof tailRepeatMatch.index === 'number') {
+    const firstUnitEnd = tailRepeatMatch.index + tailRepeatMatch[1].length;
+    const candidate = text.slice(0, firstUnitEnd).trimEnd();
+    if (candidate.length > 0) {
+      return { looped: true, trimmed: candidate };
+    }
+  }
+
+  // 2. Deteksi baris berulang berturut-turut
+  const lines = text.split('\n');
+  if (lines.length >= 3) {
+    const lastLine = lines[lines.length - 1].trim();
+    const prevLine = lines[lines.length - 2].trim();
+    if (lastLine.length >= 8 && lastLine === prevLine) {
+      const candidate = lines.slice(0, -1).join('\n').trimEnd();
+      if (candidate.length > 0) {
+        return { looped: true, trimmed: candidate };
+      }
+    }
+  }
+
+  // 3. Deteksi kalimat yang diulang dua kali
+  const sentences = text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length >= 3) {
+    const seen = new Set<string>();
+    const kept: string[] = [];
+    for (const s of sentences) {
+      const norm = s.toLowerCase().replace(/\s+/g, ' ');
+      if (norm.length >= 16 && seen.has(norm)) {
+        return { looped: true, trimmed: kept.join(' ').trimEnd() };
+      }
+      seen.add(norm);
+      kept.push(s);
+    }
+  }
+
+  return { looped: false, trimmed: text };
+}
+
+export function buildGemmaChatMessages(prompt: string, history: ChatMessage[]): GemmaChatTurn[] {
+  const systemMessage: GemmaChatTurn = {
+    role: 'system',
+    content:
+      'Jawab langsung ke inti dalam bahasa Indonesia yang natural, singkat, padat, dan akurat (maksimal 2-3 kalimat). Jangan mengarang dan jangan mengulang kata atau kalimat. Jika diminta kode, langsung tulis blok kode singkat tanpa basa-basi.',
+  };
+
+  const recentHistory = history
+    .filter((m) => {
+      const trimmed = m.content.trim();
+      return (
+        trimmed.length > 0 &&
+        trimmed !== '_(Dihentikan oleh pengguna)_' &&
+        !trimmed.startsWith('Gagal menghasilkan jawaban:')
+      );
+    })
+    .slice(-4);
+
+  const alternating: GemmaChatTurn[] = [];
+  for (const msg of recentHistory) {
+    const role: 'user' | 'assistant' = msg.role === 'assistant' ? 'assistant' : 'user';
+    const cleanContent = msg.content.trim();
+    if (alternating.length === 0 && role === 'assistant') {
+      continue;
+    }
+    const prev = alternating[alternating.length - 1];
+    if (prev && prev.role === role) {
+      prev.content = `${prev.content}\n\n${cleanContent}`;
+    } else {
+      alternating.push({ role, content: cleanContent });
+    }
+  }
+
+  const trimmedPrompt = prompt.trim();
+  const lastTurn = alternating[alternating.length - 1];
+  if (lastTurn && lastTurn.role === 'user') {
+    lastTurn.content = `${lastTurn.content}\n\n${trimmedPrompt}`;
+  } else {
+    alternating.push({ role: 'user', content: trimmedPrompt });
+  }
+
+  return [systemMessage, ...alternating];
 }
 
 export async function streamGemmaReply(options: {
@@ -310,30 +385,76 @@ export async function streamGemmaReply(options: {
     );
   }
 
-  const formattedPrompt = buildGemmaIndonesianPrompt(options.prompt, options.history);
+  const messages = buildGemmaChatMessages(options.prompt, options.history);
+  const internalAbort = new AbortController();
+  let loopDetected = false;
   let accumulatedRaw = '';
+  let latestClean = '';
 
-  await wllamaInstance.createCompletion({
-    prompt: formattedPrompt,
-    stream: true,
-    max_tokens: 450,
-    temp: 0.45,
-    top_p: 0.9,
-    top_k: 40,
-    penalty_repeat: 1.12,
-    stop: ['<end_of_turn>', '<eos>', '<start_of_turn>'],
-    abortSignal: options.abortSignal,
-    onData: (chunk) => {
-      const piece = chunk.choices?.[0]?.text;
-      if (typeof piece === 'string' && piece.length > 0) {
-        accumulatedRaw += piece;
-        const cleaned = sanitizeGemmaOutput(accumulatedRaw);
-        options.onToken(cleaned);
-      }
-    },
-  });
+  const onExternalAbort = () => {
+    internalAbort.abort();
+  };
+  if (options.abortSignal) {
+    if (options.abortSignal.aborted) {
+      internalAbort.abort();
+    } else {
+      options.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
 
-  const finalText = sanitizeGemmaOutput(accumulatedRaw).trim();
+  try {
+    await wllamaInstance.createChatCompletion({
+      messages,
+      stream: true,
+      max_tokens: 150,
+      temperature: 0.45,
+      temp: 0.45,
+      top_k: 30,
+      top_p: 0.85,
+      min_p: 0.05,
+      repeat_penalty: 1.25,
+      penalty_repeat: 1.25,
+      repeat_last_n: 64,
+      penalty_last_n: 64,
+      presence_penalty: 0.35,
+      penalty_present: 0.35,
+      frequency_penalty: 0.35,
+      penalty_freq: 0.35,
+      dry_multiplier: 0.8,
+      dry_base: 1.75,
+      dry_allowed_length: 2,
+      dry_penalty_last_n: 64,
+      stop: ['<end_of_turn>', '<eos>', '<start_of_turn>'],
+      abortSignal: internalAbort.signal,
+      onData: (chunk) => {
+        if (loopDetected) return;
+        const choice = chunk.choices?.[0];
+        const piece = choice?.delta?.content ?? choice?.text;
+        if (typeof piece === 'string' && piece.length > 0) {
+          accumulatedRaw += piece;
+          const cleaned = sanitizeGemmaOutput(accumulatedRaw);
+          const loopCheck = detectAndTrimRepetitionLoop(cleaned);
+          if (loopCheck.looped) {
+            loopDetected = true;
+            latestClean = loopCheck.trimmed;
+            options.onToken(latestClean);
+            internalAbort.abort();
+            return;
+          }
+          latestClean = cleaned;
+          options.onToken(cleaned);
+        }
+      },
+    });
+  } catch (err) {
+    if (!loopDetected || options.abortSignal?.aborted) {
+      throw err;
+    }
+  } finally {
+    options.abortSignal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  const finalText = (loopDetected ? latestClean : sanitizeGemmaOutput(accumulatedRaw)).trim();
   if (!finalText) {
     throw new Error('Model tidak menghasilkan teks balasan. Silakan coba kirim ulang pertanyaan.');
   }

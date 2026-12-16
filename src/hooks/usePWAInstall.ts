@@ -115,7 +115,7 @@ export function useOnlineStatus(): boolean {
 
 declare const __APP_BUILD_ID__: string;
 
-const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v5-gemma-fix';
+const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v7-anti-loop';
 
 async function cleanupObsoleteCaches(): Promise<void> {
   if (typeof caches === 'undefined') return;

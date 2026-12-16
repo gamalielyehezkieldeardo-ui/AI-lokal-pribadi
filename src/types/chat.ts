@@ -75,7 +75,7 @@ export const AI_ENGINES: Record<AiEngineId, EngineMetadata> = {
     shortName: 'Gemma 3 270M (Lokal WASM)',
     sizeLabel: '~250 MB · CPU WASM · Bahasa Indonesia',
     modelUrl: GEMMA_MODEL_URL,
-    nCtx: 1024,
+    nCtx: 2048,
     description:
       'Model bahasa Gemma 3 270M terkuantisasi (Q4_K_M) yang berjalan 100% di CPU perangkat lewat WebAssembly (@wllama/wllama) tanpa perlu WebGPU.',
   },
