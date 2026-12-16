@@ -1,7 +1,7 @@
 // Service Worker AI Lokal Pribadi — Versi Gemma 3 270M (Lokal WASM)
 // Anti-stale cache: selalu bersihkan cache lama dan klaim klien aktif secara otomatis.
 
-const CACHE_NAME = 'ai-lokal-pribadi-v3-gemma-only';
+const CACHE_NAME = 'ai-lokal-pribadi-v5-gemma-fix';
 
 declare global {
   interface Window {
@@ -143,8 +143,15 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Biarkan sitemap & robots langsung ke jaringan
-  if (url.pathname === '/sitemap.xml' || url.pathname === '/robots.txt') {
+  // Jangan intercept endpoint internal dev server Vite atau sitemap/robots
+  if (
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname === '/dev-sw.js' ||
+    url.pathname === '/sitemap.xml' ||
+    url.pathname === '/robots.txt'
+  ) {
     return;
   }
 

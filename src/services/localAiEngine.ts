@@ -137,6 +137,8 @@ export async function isGemmaCachedOffline(): Promise<boolean> {
         setCachedFlag(true);
         return true;
       }
+      setCachedFlag(false);
+      return false;
     }
   } catch {
     // Fall back to local flag if offline module import failed before SW cached it
@@ -155,8 +157,8 @@ export async function loadGemmaModel(
     onStateChange({
       status: 'ready',
       progress: 100,
-      loadedBytes: 180 * 1024 * 1024,
-      totalBytes: 180 * 1024 * 1024,
+      loadedBytes: 250 * 1024 * 1024,
+      totalBytes: 250 * 1024 * 1024,
       statusText: 'Gemma Siap Offline',
       cachedOffline: true,
     });
@@ -177,7 +179,7 @@ export async function loadGemmaModel(
         totalBytes: 0,
         statusText: cachedBefore
           ? 'Memuat Gemma 3 270M dari cache browser...'
-          : 'Menghubungkan & mengunduh Gemma 3 270M (~180 MB)...',
+          : 'Menghubungkan & mengunduh Gemma 3 270M (~250 MB)...',
         cachedOffline: cachedBefore,
       });
 
@@ -189,7 +191,7 @@ export async function loadGemmaModel(
         n_gpu_layers: 0, // 100% CPU WASM, tanpa bergantung WebGPU
         useCache: true,
         progressCallback: ({ loaded, total }) => {
-          const safeTotal = total > 0 ? total : 180 * 1024 * 1024;
+          const safeTotal = total > 0 ? total : 250 * 1024 * 1024;
           const pct = Math.min(99, Math.max(0, Math.round((loaded / safeTotal) * 100)));
           const isFinishing = loaded >= safeTotal && safeTotal > 0;
           onStateChange({
@@ -211,8 +213,8 @@ export async function loadGemmaModel(
       onStateChange({
         status: 'ready',
         progress: 100,
-        loadedBytes: 180 * 1024 * 1024,
-        totalBytes: 180 * 1024 * 1024,
+        loadedBytes: 250 * 1024 * 1024,
+        totalBytes: 250 * 1024 * 1024,
         statusText: 'Gemma Siap Offline',
         cachedOffline: true,
       });
@@ -220,7 +222,7 @@ export async function loadGemmaModel(
       const rawMessage = err instanceof Error ? err.message : String(err);
       const isOfflineErr = typeof navigator !== 'undefined' && !navigator.onLine;
       const friendlyError = isOfflineErr
-        ? 'Perangkat sedang offline dan file model Gemma 3 270M belum tersimpan lengkap di cache browser. Sambungkan internet sekali untuk mengunduh (~180 MB).'
+        ? 'Perangkat sedang offline dan file model Gemma 3 270M belum tersimpan lengkap di cache browser. Sambungkan internet sekali untuk mengunduh (~250 MB).'
         : `Gagal memuat Gemma 3 270M: ${rawMessage}`;
 
       onStateChange({
@@ -304,7 +306,7 @@ export async function streamGemmaReply(options: {
 
   if (!wllamaInstance || !wllamaInstance.isModelLoaded()) {
     throw new Error(
-      'Model Gemma 3 270M belum aktif. Klik tombol "Unduh & Aktifkan Gemma (~180 MB)" terlebih dahulu.'
+      'Model Gemma 3 270M belum aktif. Klik tombol "Unduh & Aktifkan Gemma (~250 MB)" terlebih dahulu.'
     );
   }
 

@@ -195,8 +195,8 @@ export default function App() {
           setGemmaState({
             status: 'ready',
             progress: 100,
-            loadedBytes: 180 * 1024 * 1024,
-            totalBytes: 180 * 1024 * 1024,
+            loadedBytes: 250 * 1024 * 1024,
+            totalBytes: 250 * 1024 * 1024,
             statusText: 'Gemma Siap Offline',
             cachedOffline: true,
           });
@@ -221,7 +221,7 @@ export default function App() {
           progress: 0,
           loadedBytes: 0,
           totalBytes: 0,
-          statusText: 'Menunggu konfirmasi unduhan (~180 MB)',
+          statusText: 'Menunggu konfirmasi unduhan (~250 MB)',
           cachedOffline: false,
         });
       }
@@ -660,7 +660,7 @@ export default function App() {
     if (gemmaState.status !== 'ready') {
       showNotice(
         'info',
-        'Silakan klik tombol "Unduh & Aktifkan Gemma (~180 MB)" terlebih dahulu sebelum mulai chat.'
+        'Silakan klik tombol "Unduh & Aktifkan Gemma (~250 MB)" terlebih dahulu sebelum mulai chat.'
       );
       return;
     }
@@ -861,7 +861,7 @@ export default function App() {
               className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#2B4ACB] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB] whitespace-nowrap"
             >
               <Download className="h-4 w-4 shrink-0" />
-              <span>Unduh &amp; Aktifkan Gemma (~180 MB)</span>
+              <span>Unduh &amp; Aktifkan Gemma (~250 MB)</span>
             </button>
           )}
         </div>
@@ -1271,7 +1271,7 @@ export default function App() {
               placeholder={
                 isModelReady
                   ? 'Ketik pesan untuk Gemma 3 270M... (Enter kirim · Shift+Enter baris baru)'
-                  : 'Aktifkan Gemma 3 270M (~180 MB) terlebih dahulu di atas...'
+                  : 'Aktifkan Gemma 3 270M (~250 MB) terlebih dahulu di atas...'
               }
               aria-label="Pesan untuk AI Lokal"
               className="max-h-40 min-h-[44px] flex-1 resize-none rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] leading-snug text-slate-900 caret-[#2B4ACB] placeholder:text-slate-400 focus:border-[#2B4ACB] focus:bg-white focus:text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-[#0D1117] dark:text-[#F0F6FC] dark:caret-[#5C7CFA] dark:placeholder:text-slate-500 dark:focus:border-[#5C7CFA] dark:focus:bg-[#0D1117] dark:focus:text-[#F0F6FC] dark:disabled:bg-slate-900 dark:disabled:text-slate-500"

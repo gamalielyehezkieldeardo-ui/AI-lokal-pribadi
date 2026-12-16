@@ -66,14 +66,14 @@ export interface EngineMetadata {
 }
 
 export const GEMMA_MODEL_URL =
-  'https://huggingface.co/ggml-org/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q4_K_M.gguf';
+  'https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q4_K_M.gguf';
 
 export const AI_ENGINES: Record<AiEngineId, EngineMetadata> = {
   'gemma-3-270m-wasm': {
     id: 'gemma-3-270m-wasm',
     name: 'Gemma 3 270M (Lokal WASM)',
     shortName: 'Gemma 3 270M (Lokal WASM)',
-    sizeLabel: '~180 MB · CPU WASM · Bahasa Indonesia',
+    sizeLabel: '~250 MB · CPU WASM · Bahasa Indonesia',
     modelUrl: GEMMA_MODEL_URL,
     nCtx: 1024,
     description:

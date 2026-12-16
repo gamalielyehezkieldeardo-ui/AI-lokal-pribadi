@@ -115,7 +115,7 @@ export function useOnlineStatus(): boolean {
 
 declare const __APP_BUILD_ID__: string;
 
-const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v3-gemma-only';
+const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v5-gemma-fix';
 
 async function cleanupObsoleteCaches(): Promise<void> {
   if (typeof caches === 'undefined') return;
@@ -141,6 +141,29 @@ export function useServiceWorkerOfflineReady() {
     // Attach build ID so every production build updates the precache manifest hash in sw.js
     document.documentElement.dataset.appBuild =
       typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev';
+
+    if (import.meta.env.DEV) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) =>
+          Promise.all(
+            registrations
+              .filter((reg) => {
+                const scriptUrl =
+                  reg.active?.scriptURL ||
+                  reg.waiting?.scriptURL ||
+                  reg.installing?.scriptURL ||
+                  '';
+                return scriptUrl.includes('dev-sw.js');
+              })
+              .map((reg) => reg.unregister())
+          )
+        )
+        .catch(() => {
+          // Ignore unregister errors
+        });
+      return;
+    }
 
     const hadController = Boolean(navigator.serviceWorker.controller);
     let swRegistration: ServiceWorkerRegistration | undefined;
