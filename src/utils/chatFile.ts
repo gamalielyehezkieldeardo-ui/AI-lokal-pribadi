@@ -248,9 +248,13 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
 
         if (messages.length > 0) {
           const payloadObj = Array.isArray(parsed) ? undefined : parsed;
+          const parsedEngine: AiEngineId =
+            payloadObj?.engine === 'gemma-3-270m-wasm'
+              ? 'gemma-3-270m-wasm'
+              : 'gemma-3-270m-webgpu';
           return {
             title: payloadObj?.title || baseTitle,
-            engine: 'gemma-3-270m-webgpu',
+            engine: parsedEngine,
             createdAt: payloadObj?.createdAt,
             messages,
           };

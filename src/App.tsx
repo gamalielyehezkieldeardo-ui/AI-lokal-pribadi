@@ -12,12 +12,10 @@ import {
   Moon,
   Save,
   SendHorizontal,
-  ShieldAlert,
   ShieldCheck,
   Square,
   Sun,
   WifiOff,
-  X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { HistorySheet } from './components/HistorySheet';
@@ -26,14 +24,12 @@ import { PWAInstallButton } from './components/PWAInstallModal';
 import { SaveChatSheet } from './components/SaveChatSheet';
 import { useOnlineStatus, useServiceWorkerOfflineReady } from './hooks/usePWAInstall';
 import {
-  checkWebGPUSupport,
+  detectOptimalEngine,
   getDeviceMemoryInfo,
   isGemmaCachedOffline,
   isGemmaModelLoaded,
   loadGemmaModel,
   streamGemmaReply,
-  WEBGPU_UNSUPPORTED_BANNER_TEXT,
-  WEBGPU_UNSUPPORTED_CHAT_REPLY,
 } from './services/localAiEngine';
 import {
   AI_ENGINES,
@@ -42,7 +38,6 @@ import {
   type ChatSessionRecord,
   type DownloadedFileRecord,
   type GemmaRuntimeState,
-  type WebGPUCapabilityInfo,
 } from './types/chat';
 import {
   downloadTextFile,
@@ -147,14 +142,7 @@ export default function App() {
   });
 
   const [createdAt, setCreatedAt] = useState<string>(() => new Date().toISOString());
-  const activeEngine: AiEngineId = 'gemma-3-270m-webgpu';
-
-  const [webGpuInfo, setWebGpuInfo] = useState<WebGPUCapabilityInfo>({
-    checked: false,
-    supported: true,
-    fp16Supported: false,
-  });
-  const [showWebGpuModal, setShowWebGpuModal] = useState(false);
+  const [activeEngine, setActiveEngine] = useState<AiEngineId>('gemma-3-270m-webgpu');
 
   const [gemmaState, setGemmaState] = useState<GemmaRuntimeState>({
     status: isGemmaModelLoaded() ? 'ready' : 'checking',
@@ -162,8 +150,8 @@ export default function App() {
     loadedBytes: 0,
     totalBytes: 0,
     statusText: isGemmaModelLoaded()
-      ? 'Gemma Siap Offline (WebGPU)'
-      : 'Memeriksa dukungan WebGPU & cache model...',
+      ? 'Gemma Siap Offline'
+      : 'Mendeteksi akselerasi GPU & cache model...',
     cachedOffline: isGemmaModelLoaded(),
   });
 
@@ -199,48 +187,44 @@ export default function App() {
     setSessions(list);
   }, []);
 
-  // Cek WebGPU otomatis saat aplikasi dibuka; jika tidak mendukung tampilkan peringatan tanpa fallback WASM
+  // Deteksi WebGPU otomatis: pakai WebGPU jika didukung, atau otomatis pindah ke WASM tanpa peringatan
   useEffect(() => {
     let cancelled = false;
-    const initWebGpuAndCacheCheck = async () => {
-      const capability = await checkWebGPUSupport();
+    const initEngineAndCacheCheck = async () => {
+      const { engineId } = await detectOptimalEngine();
       if (cancelled) return;
-      setWebGpuInfo(capability);
+      setActiveEngine(engineId);
+      const engineMeta = AI_ENGINES[engineId];
 
-      if (!capability.supported) {
-        setGemmaState({
-          status: 'unsupported',
-          progress: 0,
-          loadedBytes: 0,
-          totalBytes: 0,
-          statusText: 'WebGPU tidak didukung',
-          cachedOffline: false,
-          errorMessage: WEBGPU_UNSUPPORTED_BANNER_TEXT,
-        });
-        setShowWebGpuModal(true);
-        return;
-      }
-
-      if (isGemmaModelLoaded()) {
+      if (isGemmaModelLoaded(engineId)) {
         setGemmaState({
           status: 'ready',
           progress: 100,
-          loadedBytes: 280 * 1024 * 1024,
-          totalBytes: 280 * 1024 * 1024,
-          statusText: 'Gemma Siap Offline (WebGPU)',
+          loadedBytes: engineMeta.approxBytes,
+          totalBytes: engineMeta.approxBytes,
+          statusText:
+            engineId === 'gemma-3-270m-webgpu'
+              ? 'Gemma Siap Offline (WebGPU)'
+              : 'Gemma Siap Offline (WASM)',
           cachedOffline: true,
         });
         return;
       }
 
-      const cached = await isGemmaCachedOffline();
+      const cached = await isGemmaCachedOffline(engineId);
       if (cancelled) return;
 
       if (cached) {
         try {
-          await loadGemmaModel((next) => {
-            if (!cancelled) setGemmaState(next);
-          });
+          await loadGemmaModel(
+            engineId,
+            (next) => {
+              if (!cancelled) setGemmaState(next);
+            },
+            (resolved) => {
+              if (!cancelled) setActiveEngine(resolved);
+            }
+          );
         } catch {
           // Status galat sudah diatur oleh callback loadGemmaModel
         }
@@ -250,24 +234,19 @@ export default function App() {
           progress: 0,
           loadedBytes: 0,
           totalBytes: 0,
-          statusText: 'Menunggu konfirmasi unduhan (~280 MB)',
+          statusText: `Menunggu konfirmasi unduhan (${engineMeta.approxSizeLabel})`,
           cachedOffline: false,
         });
       }
     };
 
-    void initWebGpuAndCacheCheck();
+    void initEngineAndCacheCheck();
     return () => {
       cancelled = true;
     };
   }, []);
 
   const handleActivateGemma = async () => {
-    if (!webGpuInfo.supported) {
-      setShowWebGpuModal(true);
-      return;
-    }
-
     if (
       gemmaState.status === 'downloading' ||
       gemmaState.status === 'loading' ||
@@ -277,13 +256,18 @@ export default function App() {
     }
 
     try {
-      await loadGemmaModel((next) => setGemmaState(next));
+      const resolvedEngine = await loadGemmaModel(
+        activeEngine,
+        (next) => setGemmaState(next),
+        (eng) => setActiveEngine(eng)
+      );
+      const resolvedMeta = AI_ENGINES[resolvedEngine];
       showNotice(
         'success',
-        'Gemma 3 270M (WebGPU) aktif dan tersimpan di cache browser. Kunjungan berikutnya otomatis siap offline.'
+        `${resolvedMeta.name} aktif dan tersimpan di cache browser. Kunjungan berikutnya otomatis siap offline.`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengaktifkan Gemma 3 270M (WebGPU).';
+      const msg = err instanceof Error ? err.message : 'Gagal mengaktifkan Gemma 3 270M.';
       showNotice('error', msg);
     }
   };
@@ -426,7 +410,7 @@ export default function App() {
         const parsed = parseImportedChatFile(file.name, text);
         const nextSessionId = createSessionId();
         const nextCreatedAt = parsed.createdAt || new Date().toISOString();
-        const nextEngine: AiEngineId = 'gemma-3-270m-webgpu';
+        const nextEngine: AiEngineId = activeEngine;
 
         const fileEntry: DownloadedFileRecord[] = handle
           ? [
@@ -479,7 +463,7 @@ export default function App() {
         showNotice('error', msg);
       }
     },
-    [showNotice, upsertSessionToHistory]
+    [activeEngine, showNotice, upsertSessionToHistory]
   );
 
   // PWA File Handlers API (window.launchQueue)
@@ -693,40 +677,10 @@ export default function App() {
 
     const activeMeta = AI_ENGINES[activeEngine];
 
-    if (!webGpuInfo.supported || gemmaState.status === 'unsupported') {
-      const priorMessages = [...messages];
-      const userMsg: ChatMessage = {
-        id: `user-${Date.now()}`,
-        role: 'user',
-        content,
-        timestamp: new Date().toISOString(),
-      };
-      const unsupportedReply: ChatMessage = {
-        id: `ai-${Date.now() + 1}`,
-        role: 'assistant',
-        content: WEBGPU_UNSUPPORTED_CHAT_REPLY,
-        timestamp: new Date().toISOString(),
-        engineLabel: activeMeta.name,
-      };
-      const nextMessages = [...priorMessages, userMsg, unsupportedReply];
-      setMessages(nextMessages);
-      if (!overrideText) {
-        setInputText('');
-      }
-      await syncAutoSaveFile(
-        autoSaveHandle,
-        nextMessages,
-        activeFilename,
-        activeEngine,
-        createdAt
-      );
-      return;
-    }
-
     if (gemmaState.status !== 'ready') {
       showNotice(
         'info',
-        'Silakan klik tombol "Unduh & Aktifkan Gemma (~280 MB)" terlebih dahulu sebelum mulai chat.'
+        `Silakan klik tombol "Unduh & Aktifkan Gemma (${activeMeta.approxSizeLabel})" terlebih dahulu sebelum mulai chat.`
       );
       return;
     }
@@ -770,6 +724,7 @@ export default function App() {
 
     try {
       const reply = await streamGemmaReply({
+        engineId: activeEngine,
         prompt: content,
         history: priorMessages,
         abortSignal: controller.signal,
@@ -832,7 +787,7 @@ export default function App() {
           ? 'Pembuatan jawaban dibatalkan.'
           : err instanceof Error
           ? err.message
-          : 'Terjadi kendala saat memproses jawaban Gemma WebGPU.';
+          : `Terjadi kendala saat memproses jawaban ${activeMeta.name}.`;
         const fallbackMessages: ChatMessage[] = [
           ...priorMessages,
           userMsg,
@@ -878,24 +833,21 @@ export default function App() {
   };
 
   const activeEngineMeta = AI_ENGINES[activeEngine];
-  const isWebGpuSupported = webGpuInfo.supported;
-  const isModelReady = isWebGpuSupported && gemmaState.status === 'ready';
+  const isModelReady = gemmaState.status === 'ready';
   const isModelBusy =
     gemmaState.status === 'downloading' ||
     gemmaState.status === 'loading' ||
     gemmaState.status === 'checking';
 
   const statusLabel =
-    gemmaState.status === 'unsupported'
-      ? 'WebGPU Tidak Didukung'
-      : gemmaState.status === 'ready'
+    gemmaState.status === 'ready'
       ? 'Gemma Siap Offline'
       : gemmaState.status === 'downloading'
       ? `Mengunduh (${gemmaState.progress}%)`
       : gemmaState.status === 'loading'
       ? 'Memuat Model...'
       : gemmaState.status === 'checking'
-      ? 'Memeriksa WebGPU...'
+      ? 'Memeriksa Perangkat...'
       : gemmaState.status === 'error'
       ? 'Gagal Memuat'
       : swReady
@@ -904,40 +856,6 @@ export default function App() {
 
   const renderActivationPanel = (compact = false) => {
     if (isModelReady) return null;
-
-    if (!isWebGpuSupported || gemmaState.status === 'unsupported') {
-      return (
-        <div
-          className={`${
-            compact ? 'mb-4' : 'mt-6'
-          } rounded-2xl border border-amber-300 bg-amber-50 p-4 sm:p-5 dark:border-amber-800/80 dark:bg-amber-950/35`}
-          role="alert"
-        >
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex items-start gap-3">
-              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
-              <div className="min-w-0">
-                <h2 className="text-sm font-semibold text-amber-950 dark:text-amber-100">
-                  WebGPU Tidak Tersedia di Browser / Perangkat Ini
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
-                  {WEBGPU_UNSUPPORTED_BANNER_TEXT}
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled
-              className="inline-flex min-h-[44px] shrink-0 cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-600 opacity-75 dark:bg-slate-800 dark:text-slate-400 whitespace-nowrap"
-            >
-              <Download className="h-4 w-4 shrink-0" />
-              <span>Unduh &amp; Aktifkan Gemma (~280 MB)</span>
-            </button>
-          </div>
-        </div>
-      );
-    }
 
     return (
       <div
@@ -951,21 +869,20 @@ export default function App() {
               {activeEngineMeta.name}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              Model AI berjalan secara eksklusif menggunakan akselerasi WebGPU pada GPU perangkat
-              Anda dan disimpan otomatis ke cache browser agar kunjungan berikutnya langsung siap
-              offline tanpa unduh ulang.
+              {activeEngine === 'gemma-3-270m-webgpu'
+                ? 'Perangkat Anda mendukung WebGPU. Model AI otomatis berjalan dengan akselerasi GPU dan tersimpan di cache browser agar siap offline.'
+                : 'Model AI otomatis berjalan di perangkat Anda menggunakan WebAssembly (WASM) dan tersimpan di cache browser agar langsung siap offline tanpa perlu WebGPU.'}
             </p>
           </div>
 
           {(gemmaState.status === 'idle' || gemmaState.status === 'error') && (
             <button
               type="button"
-              disabled={!isWebGpuSupported}
               onClick={() => void handleActivateGemma()}
-              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#2B4ACB] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB] whitespace-nowrap"
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#2B4ACB] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB] whitespace-nowrap"
             >
               <Download className="h-4 w-4 shrink-0" />
-              <span>Unduh &amp; Aktifkan Gemma (~280 MB)</span>
+              <span>Unduh &amp; Aktifkan Gemma ({activeEngineMeta.approxSizeLabel})</span>
             </button>
           )}
         </div>
@@ -1135,18 +1052,12 @@ export default function App() {
                 className={`inline-flex items-center gap-1 font-medium tabular-nums ${
                   isModelReady
                     ? 'text-emerald-700 dark:text-emerald-400'
-                    : gemmaState.status === 'unsupported'
-                    ? 'text-amber-700 dark:text-amber-400'
                     : gemmaState.status === 'error'
                     ? 'text-rose-700 dark:text-rose-400'
                     : 'text-[#2B4ACB] dark:text-[#5C7CFA]'
                 }`}
               >
-                {gemmaState.status === 'unsupported' ? (
-                  <ShieldAlert className="h-3.5 w-3.5" />
-                ) : (
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                )}
+                <ShieldCheck className="h-3.5 w-3.5" />
                 <span>{statusLabel}</span>
               </span>
               {!isOnline && (
@@ -1200,9 +1111,19 @@ export default function App() {
                   AI Lokal Pribadi di Perangkat Anda
                 </h1>
                 <p className="mt-2.5 text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-                  Ditenagai <strong>Gemma 3 270M (WebGPU)</strong> yang berjalan langsung di GPU
-                  HP maupun Laptop tanpa mengirim obrolan ke server mana pun. Simpan percakapan ke
-                  file <span className="font-mono text-xs">.json</span> /{' '}
+                  {activeEngine === 'gemma-3-270m-wasm' ? (
+                    <>
+                      Untuk saat ini Anda sedang memakai <strong>Gemma 3 270M ( WASM )</strong>{' '}
+                      karena perangkat Anda saat ini belum mendukung WebGPU, maka sistem otomatis
+                      memilih pakai WASM. Percakapan ini tidak mengirim obrolan ke server mana pun.{' '}
+                    </>
+                  ) : (
+                    <>
+                      Ditenagai <strong>Gemma 3 270M ( WebGPU )</strong> yang berjalan langsung di
+                      GPU HP maupun Laptop tanpa mengirim obrolan ke server mana pun.{' '}
+                    </>
+                  )}
+                  Simpan percakapan ke file <span className="font-mono text-xs">.json</span> /{' '}
                   <span className="font-mono text-xs">.aichat</span> untuk dibuka dan dilanjutkan
                   kapan saja.
                 </p>
@@ -1232,9 +1153,7 @@ export default function App() {
 
                 <div className="mt-8 border-t border-slate-200/80 pt-5 dark:border-slate-800">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    {!isWebGpuSupported
-                      ? 'Perangkat ini belum mendukung WebGPU (klik contoh untuk melihat panduan perangkat)'
-                      : isModelReady
+                    {isModelReady
                       ? 'Coba mulai percakapan dengan Gemma 3 270M'
                       : 'Contoh percakapan (aktif setelah Gemma selesai diunduh)'}
                   </p>
@@ -1243,7 +1162,7 @@ export default function App() {
                       <button
                         key={idx}
                         type="button"
-                        disabled={(isWebGpuSupported && !isModelReady) || isGenerating}
+                        disabled={!isModelReady || isGenerating}
                         onClick={() => void handleSendMessage(prompt)}
                         className="min-h-[44px] rounded-xl border border-slate-200/90 bg-white px-4 py-3 text-left text-sm text-slate-700 transition-colors hover:border-[#2B4ACB]/40 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-55 dark:border-slate-800 dark:bg-[#161B22] dark:text-slate-300 dark:hover:border-[#5C7CFA]/40 dark:hover:bg-slate-800/80"
                       >
@@ -1379,13 +1298,11 @@ export default function App() {
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleComposerKeyDown}
-              disabled={isWebGpuSupported && !isModelReady}
+              disabled={!isModelReady}
               placeholder={
-                !isWebGpuSupported
-                  ? 'WebGPU belum didukung di browser/perangkat ini (tombol kirim dinonaktifkan)...'
-                  : isModelReady
+                isModelReady
                   ? 'Ketik pesan untuk Gemma 3 270M... (Enter kirim · Shift+Enter baris baru)'
-                  : 'Aktifkan Gemma 3 270M (~280 MB) terlebih dahulu di atas...'
+                  : `Aktifkan ${activeEngineMeta.name} (${activeEngineMeta.approxSizeLabel}) terlebih dahulu di atas...`
               }
               aria-label="Pesan untuk AI Lokal"
               className="max-h-40 min-h-[44px] flex-1 resize-none rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] leading-snug text-slate-900 caret-[#2B4ACB] placeholder:text-slate-400 focus:border-[#2B4ACB] focus:bg-white focus:text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-[#0D1117] dark:text-[#F0F6FC] dark:caret-[#5C7CFA] dark:placeholder:text-slate-500 dark:focus:border-[#5C7CFA] dark:focus:bg-[#0D1117] dark:focus:text-[#F0F6FC] dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
@@ -1403,7 +1320,7 @@ export default function App() {
             ) : (
               <button
                 type="submit"
-                disabled={!isWebGpuSupported || !isModelReady || !inputText.trim()}
+                disabled={!isModelReady || !inputText.trim()}
                 aria-label="Kirim pesan"
                 className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#2B4ACB] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
               >
@@ -1414,58 +1331,6 @@ export default function App() {
           </form>
         </div>
       </footer>
-
-      {/* Modal Peringatan WebGPU Tidak Didukung */}
-      {showWebGpuModal && !isWebGpuSupported && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="webgpu-unsupported-title"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-amber-200 bg-white p-5 shadow-2xl dark:border-amber-800/70 dark:bg-[#161B22]">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400">
-                  <ShieldAlert className="h-5 w-5" />
-                </div>
-                <h2
-                  id="webgpu-unsupported-title"
-                  className="text-base font-bold text-slate-900 dark:text-white"
-                >
-                  WebGPU Belum Didukung
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowWebGpuModal(false)}
-                aria-label="Tutup peringatan"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <p className="mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-              {WEBGPU_UNSUPPORTED_BANNER_TEXT}
-            </p>
-
-            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed whitespace-pre-line text-slate-700 dark:border-slate-800 dark:bg-[#0D1117] dark:text-slate-300">
-              {WEBGPU_UNSUPPORTED_CHAT_REPLY}
-            </div>
-
-            <div className="mt-4 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowWebGpuModal(false)}
-                className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-[#2B4ACB] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
-              >
-                Mengerti
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Modals / Bottom Sheets */}
       <HistorySheet

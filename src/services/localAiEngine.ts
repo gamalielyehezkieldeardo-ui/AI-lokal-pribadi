@@ -8,16 +8,24 @@ import {
 } from '@huggingface/transformers';
 import {
   AI_ENGINES,
+  GEMMA_WASM_MODEL_URL,
   GEMMA_WEBGPU_MODEL_ID,
+  type AiEngineId,
   type ChatMessage,
   type GemmaRuntimeState,
   type WebGPUCapabilityInfo,
 } from '../types/chat';
 
-const GEMMA_WEBGPU_CACHED_FLAG_KEY = 'ai_lokal_gemma_270m_webgpu_cached_v1';
-const ESTIMATED_MODEL_BYTES = 280 * 1024 * 1024;
+const WLLAMA_CDN_BASE = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm';
+const WLLAMA_INDEX_URL = `${WLLAMA_CDN_BASE}/index.js`;
+const WLLAMA_WASM_PATHS = {
+  default: `${WLLAMA_CDN_BASE}/wasm/wllama.wasm`,
+};
 
-// Konfigurasi runtime Transformers.js khusus browser & cache offline (tanpa model lokal statis)
+const GEMMA_WEBGPU_CACHED_FLAG_KEY = 'ai_lokal_gemma_270m_webgpu_cached_v1';
+const GEMMA_WASM_CACHED_FLAG_KEY = 'ai_lokal_gemma_270m_cached_v1';
+
+// Konfigurasi Transformers.js untuk mode WebGPU browser & cache offline
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.logLevel = LogLevel.ERROR;
@@ -37,24 +45,100 @@ interface NavigatorWithGpu {
   deviceMemory?: number;
 }
 
-export const WEBGPU_UNSUPPORTED_BANNER_TEXT =
-  'Perangkat atau browser Anda belum mendukung WebGPU untuk menjalankan AI lokal. Gunakan Google Chrome/Edge terbaru di Windows/Mac atau Android 12+.';
+interface WllamaRawChunk {
+  choices?: Array<{
+    text?: string;
+    delta?: {
+      content?: string | null;
+    };
+    finish_reason?: string | null;
+  }>;
+}
 
-export const WEBGPU_UNSUPPORTED_CHAT_REPLY = `Mohon Maaf, Kak 🙏
-Browser atau perangkat Kakak saat ini belum mendukung WebGPU untuk menjalankan AI lokal.
-Untuk melanjutkan percakapan, silakan buka website ini menggunakan browser yang mendukung WebGPU pada perangkat berikut:
-• Komputer/Laptop: Windows, Mac, atau Linux (dengan pengaturan WebGPU aktif).
-• Android: Android 12 ke atas (menggunakan Chrome/Edge terbaru).
-• Perangkat Apple: Safari 26 ke atas (tersedia bawaan mulai dari iOS 26, iPadOS 26, macOS Tahoe 26, dan visionOS 26).
-Mohon maaf sekali lagi ya, Kakak!`;
-
-let cachedCapability: WebGPUCapabilityInfo | null = null;
-let generatorInstance: TextGenerationPipeline | null = null;
-let loadPromise: Promise<void> | null = null;
+interface WllamaCachedModelLike {
+  url: string;
+  size: number;
+  validate?: () => string;
+}
 
 export interface GemmaChatTurn {
   role: 'system' | 'user' | 'assistant';
   content: string;
+}
+
+interface WllamaInstanceLike {
+  modelManager?: {
+    getModels?: (opts?: { includeInvalid?: boolean }) => Promise<WllamaCachedModelLike[]>;
+  };
+  isModelLoaded: () => boolean;
+  loadModelFromUrl: (
+    url: string,
+    params?: {
+      n_ctx?: number;
+      n_gpu_layers?: number;
+      useCache?: boolean;
+      progressCallback?: (opts: { loaded: number; total: number }) => void;
+    }
+  ) => Promise<void>;
+  createChatCompletion: (options: {
+    messages: GemmaChatTurn[];
+    stream: true;
+    max_tokens?: number;
+    temperature?: number;
+    temp?: number;
+    top_p?: number;
+    top_k?: number;
+    min_p?: number;
+    repeat_penalty?: number;
+    penalty_repeat?: number;
+    repeat_last_n?: number;
+    penalty_last_n?: number;
+    presence_penalty?: number;
+    penalty_present?: number;
+    frequency_penalty?: number;
+    penalty_freq?: number;
+    dry_multiplier?: number;
+    dry_base?: number;
+    dry_allowed_length?: number;
+    dry_penalty_last_n?: number;
+    stop?: string[];
+    abortSignal?: AbortSignal;
+    onData: (chunk: WllamaRawChunk) => void;
+  }) => Promise<void>;
+  exit: () => Promise<void>;
+}
+
+interface WllamaModuleLike {
+  Wllama: new (
+    pathConfig: { default: string },
+    wllamaConfig?: {
+      suppressNativeLog?: boolean;
+      allowOffline?: boolean;
+    }
+  ) => WllamaInstanceLike;
+}
+
+let cachedCapability: WebGPUCapabilityInfo | null = null;
+let generatorInstance: TextGenerationPipeline | null = null;
+let wllamaModulePromise: Promise<WllamaModuleLike> | null = null;
+let wllamaInstance: WllamaInstanceLike | null = null;
+let loadPromise: Promise<AiEngineId> | null = null;
+
+async function getWllamaModule(): Promise<WllamaModuleLike> {
+  if (!wllamaModulePromise) {
+    wllamaModulePromise = import(/* @vite-ignore */ WLLAMA_INDEX_URL) as Promise<WllamaModuleLike>;
+  }
+  return wllamaModulePromise;
+}
+
+async function getOrCreateWllama(): Promise<WllamaInstanceLike> {
+  if (wllamaInstance) return wllamaInstance;
+  const { Wllama } = await getWllamaModule();
+  wllamaInstance = new Wllama(WLLAMA_WASM_PATHS, {
+    suppressNativeLog: true,
+    allowOffline: true,
+  });
+  return wllamaInstance;
 }
 
 export function formatMegabytes(bytes: number): string {
@@ -89,7 +173,6 @@ export async function checkWebGPUSupport(): Promise<WebGPUCapabilityInfo> {
       checked: true,
       supported: false,
       fp16Supported: false,
-      reason: 'Lingkungan browser tidak tersedia.',
     };
     return cachedCapability;
   }
@@ -100,7 +183,6 @@ export async function checkWebGPUSupport(): Promise<WebGPUCapabilityInfo> {
       checked: true,
       supported: false,
       fp16Supported: false,
-      reason: WEBGPU_UNSUPPORTED_BANNER_TEXT,
     };
     return cachedCapability;
   }
@@ -116,7 +198,6 @@ export async function checkWebGPUSupport(): Promise<WebGPUCapabilityInfo> {
         checked: true,
         supported: false,
         fp16Supported: false,
-        reason: WEBGPU_UNSUPPORTED_BANNER_TEXT,
       };
       return cachedCapability;
     }
@@ -133,205 +214,349 @@ export async function checkWebGPUSupport(): Promise<WebGPUCapabilityInfo> {
       checked: true,
       supported: false,
       fp16Supported: false,
-      reason: WEBGPU_UNSUPPORTED_BANNER_TEXT,
     };
     return cachedCapability;
   }
 }
 
-function setCachedFlag(cached: boolean): void {
+export async function detectOptimalEngine(): Promise<{
+  engineId: AiEngineId;
+  capability: WebGPUCapabilityInfo;
+}> {
+  const capability = await checkWebGPUSupport();
+  return {
+    engineId: capability.supported ? 'gemma-3-270m-webgpu' : 'gemma-3-270m-wasm',
+    capability,
+  };
+}
+
+function setCachedFlag(engineId: AiEngineId, cached: boolean): void {
+  const key =
+    engineId === 'gemma-3-270m-webgpu'
+      ? GEMMA_WEBGPU_CACHED_FLAG_KEY
+      : GEMMA_WASM_CACHED_FLAG_KEY;
   try {
     if (cached) {
-      localStorage.setItem(GEMMA_WEBGPU_CACHED_FLAG_KEY, '1');
+      localStorage.setItem(key, '1');
     } else {
-      localStorage.removeItem(GEMMA_WEBGPU_CACHED_FLAG_KEY);
+      localStorage.removeItem(key);
     }
   } catch {
-    // Abaikan galat penyimpanan lokal
+    // Ignore storage error
   }
 }
 
-export function hasCachedFlag(): boolean {
+export function hasCachedFlag(engineId: AiEngineId): boolean {
+  const key =
+    engineId === 'gemma-3-270m-webgpu'
+      ? GEMMA_WEBGPU_CACHED_FLAG_KEY
+      : GEMMA_WASM_CACHED_FLAG_KEY;
   try {
-    return localStorage.getItem(GEMMA_WEBGPU_CACHED_FLAG_KEY) === '1';
+    return localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
 }
 
-export async function isGemmaCachedOffline(): Promise<boolean> {
-  try {
-    if (typeof caches !== 'undefined') {
-      const cacheKey = env.cacheKey || 'transformers-cache';
-      const cache = await caches.open(cacheKey);
-      const keys = await cache.keys();
-      const hasWeights = keys.some(
-        (req) =>
-          req.url.includes('gemma-3-270m-it-ONNX') &&
-          (req.url.includes('.onnx_data') || req.url.includes('.onnx'))
-      );
-      if (hasWeights) {
-        setCachedFlag(true);
-        return true;
+export async function isGemmaCachedOffline(engineId: AiEngineId): Promise<boolean> {
+  if (engineId === 'gemma-3-270m-webgpu') {
+    try {
+      if (typeof caches !== 'undefined') {
+        const cacheKey = env.cacheKey || 'transformers-cache';
+        const cache = await caches.open(cacheKey);
+        const keys = await cache.keys();
+        const hasWeights = keys.some(
+          (req) =>
+            req.url.includes('gemma-3-270m-it-ONNX') &&
+            (req.url.includes('.onnx_data') || req.url.includes('.onnx'))
+        );
+        setCachedFlag('gemma-3-270m-webgpu', hasWeights);
+        return hasWeights;
       }
-      setCachedFlag(false);
-      return false;
+    } catch {
+      // Fallback to localStorage flag
+    }
+    return hasCachedFlag('gemma-3-270m-webgpu');
+  }
+
+  try {
+    const instance = await getOrCreateWllama();
+    const models = await instance.modelManager?.getModels?.();
+    if (Array.isArray(models)) {
+      const found = models.find(
+        (m) =>
+          m.url === GEMMA_WASM_MODEL_URL &&
+          m.size > 0 &&
+          (!m.validate || m.validate() === 'valid')
+      );
+      const isValid = Boolean(found);
+      setCachedFlag('gemma-3-270m-wasm', isValid);
+      return isValid;
     }
   } catch {
-    // Fallback ke penanda lokal jika Cache API dibatasi
+    // Fallback to localStorage flag
   }
-  return hasCachedFlag();
+  return hasCachedFlag('gemma-3-270m-wasm');
 }
 
-export function isGemmaModelLoaded(): boolean {
-  return Boolean(generatorInstance);
+export function isGemmaModelLoaded(engineId?: AiEngineId): boolean {
+  if (engineId === 'gemma-3-270m-webgpu') return Boolean(generatorInstance);
+  if (engineId === 'gemma-3-270m-wasm') return Boolean(wllamaInstance?.isModelLoaded());
+  return Boolean(generatorInstance) || Boolean(wllamaInstance?.isModelLoaded());
 }
 
-export async function loadGemmaModel(
+async function loadWebGpuGemma(
+  capability: WebGPUCapabilityInfo,
   onStateChange: (state: GemmaRuntimeState) => void
 ): Promise<void> {
-  const webgpu = await checkWebGPUSupport();
-  if (!webgpu.supported) {
-    onStateChange({
-      status: 'unsupported',
-      progress: 0,
-      loadedBytes: 0,
-      totalBytes: 0,
-      statusText: 'WebGPU tidak didukung',
-      cachedOffline: false,
-      errorMessage: WEBGPU_UNSUPPORTED_BANNER_TEXT,
-    });
-    return;
-  }
-
+  const meta = AI_ENGINES['gemma-3-270m-webgpu'];
   if (generatorInstance) {
     onStateChange({
       status: 'ready',
       progress: 100,
-      loadedBytes: ESTIMATED_MODEL_BYTES,
-      totalBytes: ESTIMATED_MODEL_BYTES,
+      loadedBytes: meta.approxBytes,
+      totalBytes: meta.approxBytes,
       statusText: 'Gemma Siap Offline (WebGPU)',
       cachedOffline: true,
     });
     return;
   }
 
+  const cachedBefore = await isGemmaCachedOffline('gemma-3-270m-webgpu');
+  const optimalDtype = capability.fp16Supported ? 'q4f16' : 'q4';
+
+  onStateChange({
+    status: cachedBefore ? 'loading' : 'downloading',
+    progress: cachedBefore ? 90 : 0,
+    loadedBytes: 0,
+    totalBytes: meta.approxBytes,
+    statusText: cachedBefore
+      ? 'Memuat Gemma 3 270M ke VRAM WebGPU dari cache...'
+      : `Mengunduh Gemma 3 270M WebGPU (${optimalDtype}, ${meta.approxSizeLabel})...`,
+    cachedOffline: cachedBefore,
+  });
+
+  const fileProgressMap = new Map<string, { loaded: number; total: number }>();
+
+  const loadedPipeline = await pipeline('text-generation', GEMMA_WEBGPU_MODEL_ID, {
+    device: 'webgpu',
+    dtype: optimalDtype,
+    progress_callback: (info) => {
+      if (info.status === 'progress_total') {
+        const safeTotal = info.total > 0 ? info.total : meta.approxBytes;
+        const pct = Math.min(99, Math.max(0, Math.round(info.progress)));
+        const isFinishing = info.loaded >= safeTotal && safeTotal > 0;
+        onStateChange({
+          status: isFinishing ? 'loading' : cachedBefore ? 'loading' : 'downloading',
+          progress: isFinishing ? 99 : pct,
+          loadedBytes: info.loaded,
+          totalBytes: safeTotal,
+          statusText: isFinishing
+            ? 'Mengompilasi shader WebGPU Gemma 3 270M...'
+            : cachedBefore
+            ? `Memuat dari cache ke WebGPU (${pct}%)...`
+            : `Mengunduh Gemma 3 270M WebGPU: ${pct}% (${formatMegabytes(info.loaded)} / ${formatMegabytes(safeTotal)})`,
+          cachedOffline: cachedBefore || isFinishing,
+        });
+        return;
+      }
+
+      if (info.status === 'progress' && info.file) {
+        fileProgressMap.set(info.file, {
+          loaded: info.loaded,
+          total: info.total > 0 ? info.total : 0,
+        });
+        let loadedSum = 0;
+        let totalSum = 0;
+        for (const entry of fileProgressMap.values()) {
+          loadedSum += entry.loaded;
+          totalSum += entry.total;
+        }
+        const safeTotal = totalSum > 0 ? totalSum : meta.approxBytes;
+        const pct = Math.min(99, Math.max(0, Math.round((loadedSum / safeTotal) * 100)));
+        onStateChange({
+          status: cachedBefore ? 'loading' : 'downloading',
+          progress: pct,
+          loadedBytes: loadedSum,
+          totalBytes: safeTotal,
+          statusText: cachedBefore
+            ? `Memuat dari cache ke WebGPU (${pct}%)...`
+            : `Mengunduh ${info.file}: ${pct}%`,
+          cachedOffline: cachedBefore,
+        });
+      } else if (info.status === 'ready') {
+        onStateChange({
+          status: 'loading',
+          progress: 99,
+          loadedBytes: meta.approxBytes,
+          totalBytes: meta.approxBytes,
+          statusText: 'Menyiapkan pipeline WebGPU...',
+          cachedOffline: true,
+        });
+      }
+    },
+  });
+
+  generatorInstance = loadedPipeline;
+  setCachedFlag('gemma-3-270m-webgpu', true);
+  onStateChange({
+    status: 'ready',
+    progress: 100,
+    loadedBytes: meta.approxBytes,
+    totalBytes: meta.approxBytes,
+    statusText: 'Gemma Siap Offline (WebGPU)',
+    cachedOffline: true,
+  });
+}
+
+async function loadWasmGemma(onStateChange: (state: GemmaRuntimeState) => void): Promise<void> {
+  const meta = AI_ENGINES['gemma-3-270m-wasm'];
+  if (wllamaInstance?.isModelLoaded()) {
+    onStateChange({
+      status: 'ready',
+      progress: 100,
+      loadedBytes: meta.approxBytes,
+      totalBytes: meta.approxBytes,
+      statusText: 'Gemma Siap Offline (WASM)',
+      cachedOffline: true,
+    });
+    return;
+  }
+
+  const cachedBefore = await isGemmaCachedOffline('gemma-3-270m-wasm');
+  onStateChange({
+    status: cachedBefore ? 'loading' : 'downloading',
+    progress: cachedBefore ? 92 : 0,
+    loadedBytes: 0,
+    totalBytes: meta.approxBytes,
+    statusText: cachedBefore
+      ? 'Memuat Gemma 3 270M (WASM) dari cache browser...'
+      : `Menghubungkan & mengunduh Gemma 3 270M (WASM, ${meta.approxSizeLabel})...`,
+    cachedOffline: cachedBefore,
+  });
+
+  const instance = await getOrCreateWllama();
+  await instance.loadModelFromUrl(GEMMA_WASM_MODEL_URL, {
+    n_ctx: 2048,
+    n_gpu_layers: 0,
+    useCache: true,
+    progressCallback: ({ loaded, total }) => {
+      const safeTotal = total > 0 ? total : meta.approxBytes;
+      const pct = Math.min(99, Math.max(0, Math.round((loaded / safeTotal) * 100)));
+      const isFinishing = loaded >= safeTotal && safeTotal > 0;
+      onStateChange({
+        status: isFinishing ? 'loading' : cachedBefore ? 'loading' : 'downloading',
+        progress: isFinishing ? 99 : pct,
+        loadedBytes: loaded,
+        totalBytes: safeTotal,
+        statusText: isFinishing
+          ? 'Menginisialisasi runtime WebAssembly Gemma...'
+          : cachedBefore
+          ? `Memuat dari cache lokal (${pct}%)...`
+          : `Mengunduh Gemma 3 270M (WASM): ${pct}% (${formatMegabytes(loaded)} / ${formatMegabytes(safeTotal)})`,
+        cachedOffline: cachedBefore || isFinishing,
+      });
+    },
+  });
+
+  setCachedFlag('gemma-3-270m-wasm', true);
+  onStateChange({
+    status: 'ready',
+    progress: 100,
+    loadedBytes: meta.approxBytes,
+    totalBytes: meta.approxBytes,
+    statusText: 'Gemma Siap Offline (WASM)',
+    cachedOffline: true,
+  });
+}
+
+export async function loadGemmaModel(
+  preferredEngine: AiEngineId,
+  onStateChange: (state: GemmaRuntimeState) => void,
+  onEngineResolved?: (resolvedEngine: AiEngineId) => void
+): Promise<AiEngineId> {
   if (loadPromise) {
     return loadPromise;
   }
 
   loadPromise = (async () => {
+    const capability = await checkWebGPUSupport();
+    const targetEngine: AiEngineId =
+      preferredEngine === 'gemma-3-270m-webgpu' && capability.supported
+        ? 'gemma-3-270m-webgpu'
+        : 'gemma-3-270m-wasm';
+
+    onEngineResolved?.(targetEngine);
+
+    if (targetEngine === 'gemma-3-270m-webgpu') {
+      try {
+        await loadWebGpuGemma(capability, onStateChange);
+        return 'gemma-3-270m-webgpu';
+      } catch (webGpuErr) {
+        // Jika GPU/driver gagal menginisialisasi sesi WebGPU, otomatis beralih ke WASM tanpa pesan error WebGPU
+        generatorInstance = null;
+        cachedCapability = {
+          checked: true,
+          supported: false,
+          fp16Supported: false,
+        };
+        onEngineResolved?.('gemma-3-270m-wasm');
+        try {
+          await loadWasmGemma(onStateChange);
+          return 'gemma-3-270m-wasm';
+        } catch (wasmErr) {
+          const fallbackMsg =
+            wasmErr instanceof Error
+              ? wasmErr.message
+              : webGpuErr instanceof Error
+              ? webGpuErr.message
+              : String(wasmErr);
+          const isOfflineErr = typeof navigator !== 'undefined' && !navigator.onLine;
+          const friendlyError = isOfflineErr
+            ? 'Perangkat sedang offline dan file model Gemma 3 270M belum tersimpan lengkap di cache browser. Sambungkan internet sekali untuk mengunduh.'
+            : `Gagal memuat Gemma 3 270M: ${fallbackMsg}`;
+          onStateChange({
+            status: 'error',
+            progress: 0,
+            loadedBytes: 0,
+            totalBytes: 0,
+            statusText: 'Gagal memuat model',
+            cachedOffline: await isGemmaCachedOffline('gemma-3-270m-wasm').catch(() => false),
+            errorMessage: friendlyError,
+          });
+          throw new Error(friendlyError);
+        }
+      }
+    }
+
     try {
-      const cachedBefore = await isGemmaCachedOffline();
-      // Gunakan q4f16 jika GPU mendukung shader-f16, atau q4 agar tetap ringan di VRAM semua GPU WebGPU
-      const optimalDtype = webgpu.fp16Supported ? 'q4f16' : 'q4';
-
-      onStateChange({
-        status: cachedBefore ? 'loading' : 'downloading',
-        progress: cachedBefore ? 90 : 0,
-        loadedBytes: 0,
-        totalBytes: ESTIMATED_MODEL_BYTES,
-        statusText: cachedBefore
-          ? 'Memuat Gemma 3 270M ke VRAM WebGPU dari cache...'
-          : `Mengunduh Gemma 3 270M (${optimalDtype}, ~280 MB)...`,
-        cachedOffline: cachedBefore,
-      });
-
-      const fileProgressMap = new Map<string, { loaded: number; total: number }>();
-
-      const loadedPipeline = await pipeline('text-generation', GEMMA_WEBGPU_MODEL_ID, {
-        device: 'webgpu',
-        dtype: optimalDtype,
-        progress_callback: (info) => {
-          if (info.status === 'progress_total') {
-            const safeTotal = info.total > 0 ? info.total : ESTIMATED_MODEL_BYTES;
-            const pct = Math.min(99, Math.max(0, Math.round(info.progress)));
-            const isFinishing = info.loaded >= safeTotal && safeTotal > 0;
-            onStateChange({
-              status: isFinishing ? 'loading' : cachedBefore ? 'loading' : 'downloading',
-              progress: isFinishing ? 99 : pct,
-              loadedBytes: info.loaded,
-              totalBytes: safeTotal,
-              statusText: isFinishing
-                ? 'Mengompilasi shader WebGPU Gemma 3 270M...'
-                : cachedBefore
-                ? `Memuat dari cache ke WebGPU (${pct}%)...`
-                : `Mengunduh Gemma 3 270M (${optimalDtype}): ${pct}% (${formatMegabytes(info.loaded)} / ${formatMegabytes(safeTotal)})`,
-              cachedOffline: cachedBefore || isFinishing,
-            });
-            return;
-          }
-
-          if (info.status === 'progress' && info.file) {
-            fileProgressMap.set(info.file, {
-              loaded: info.loaded,
-              total: info.total > 0 ? info.total : 0,
-            });
-            let loadedSum = 0;
-            let totalSum = 0;
-            for (const entry of fileProgressMap.values()) {
-              loadedSum += entry.loaded;
-              totalSum += entry.total;
-            }
-            const safeTotal = totalSum > 0 ? totalSum : ESTIMATED_MODEL_BYTES;
-            const pct = Math.min(99, Math.max(0, Math.round((loadedSum / safeTotal) * 100)));
-            onStateChange({
-              status: cachedBefore ? 'loading' : 'downloading',
-              progress: pct,
-              loadedBytes: loadedSum,
-              totalBytes: safeTotal,
-              statusText: cachedBefore
-                ? `Memuat dari cache ke WebGPU (${pct}%)...`
-                : `Mengunduh ${info.file}: ${pct}%`,
-              cachedOffline: cachedBefore,
-            });
-          } else if (info.status === 'ready') {
-            onStateChange({
-              status: 'loading',
-              progress: 99,
-              loadedBytes: ESTIMATED_MODEL_BYTES,
-              totalBytes: ESTIMATED_MODEL_BYTES,
-              statusText: 'Menyiapkan pipeline WebGPU...',
-              cachedOffline: true,
-            });
-          }
-        },
-      });
-
-      generatorInstance = loadedPipeline;
-      setCachedFlag(true);
-      onStateChange({
-        status: 'ready',
-        progress: 100,
-        loadedBytes: ESTIMATED_MODEL_BYTES,
-        totalBytes: ESTIMATED_MODEL_BYTES,
-        statusText: 'Gemma Siap Offline (WebGPU)',
-        cachedOffline: true,
-      });
+      await loadWasmGemma(onStateChange);
+      return 'gemma-3-270m-wasm';
     } catch (err) {
-      generatorInstance = null;
       const rawMessage = err instanceof Error ? err.message : String(err);
       const isOfflineErr = typeof navigator !== 'undefined' && !navigator.onLine;
       const friendlyError = isOfflineErr
-        ? 'Perangkat sedang offline dan file model Gemma 3 270M WebGPU belum tersimpan lengkap di cache browser. Sambungkan internet sekali untuk mengunduh (~280 MB).'
-        : `Gagal memuat Gemma 3 270M pada WebGPU: ${rawMessage}`;
+        ? 'Perangkat sedang offline dan file model Gemma 3 270M (WASM) belum tersimpan lengkap di cache browser. Sambungkan internet sekali untuk mengunduh (~250 MB).'
+        : `Gagal memuat Gemma 3 270M (WASM): ${rawMessage}`;
 
       onStateChange({
         status: 'error',
         progress: 0,
         loadedBytes: 0,
         totalBytes: 0,
-        statusText: 'Gagal memuat model WebGPU',
-        cachedOffline: await isGemmaCachedOffline().catch(() => false),
+        statusText: 'Gagal memuat model',
+        cachedOffline: await isGemmaCachedOffline('gemma-3-270m-wasm').catch(() => false),
         errorMessage: friendlyError,
       });
       throw new Error(friendlyError);
-    } finally {
-      loadPromise = null;
     }
   })();
 
-  return loadPromise;
+  try {
+    return await loadPromise;
+  } finally {
+    loadPromise = null;
+  }
 }
 
 function sanitizeGemmaOutput(rawText: string): string {
@@ -439,105 +664,183 @@ export function buildGemmaChatMessages(prompt: string, history: ChatMessage[]): 
 }
 
 export async function streamGemmaReply(options: {
+  engineId: AiEngineId;
   prompt: string;
   history: ChatMessage[];
   onToken: (partialText: string) => void;
   abortSignal?: AbortSignal;
 }): Promise<{ text: string; engineLabel: string; durationMs: number }> {
   const start = performance.now();
-  const meta = AI_ENGINES['gemma-3-270m-webgpu'];
-
-  const webgpu = await checkWebGPUSupport();
-  if (!webgpu.supported) {
-    return {
-      text: WEBGPU_UNSUPPORTED_CHAT_REPLY,
-      engineLabel: meta.name,
-      durationMs: Math.round(performance.now() - start),
-    };
-  }
-
-  if (!generatorInstance) {
-    throw new Error(
-      'Model Gemma 3 270M (WebGPU) belum aktif. Klik tombol "Unduh & Aktifkan Gemma (~280 MB)" terlebih dahulu.'
-    );
-  }
-
   const messages = buildGemmaChatMessages(options.prompt, options.history);
-  const stoppingCriteria = new InterruptableStoppingCriteria();
-  let loopDetected = false;
-  let userAborted = false;
-  let accumulatedRaw = '';
-  let latestClean = '';
 
-  const onExternalAbort = () => {
-    userAborted = true;
-    stoppingCriteria.interrupt();
-  };
+  // Gunakan backend yang saat ini aktif dimuat (WebGPU jika tersedia, atau WASM fallback)
+  const useWebGpu =
+    options.engineId === 'gemma-3-270m-webgpu'
+      ? Boolean(generatorInstance)
+      : !wllamaInstance?.isModelLoaded() && Boolean(generatorInstance);
 
-  if (options.abortSignal) {
-    if (options.abortSignal.aborted) {
-      onExternalAbort();
-      const abortErr = new Error('Aborted');
-      abortErr.name = 'AbortError';
-      throw abortErr;
-    }
-    options.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
-  }
+  if (useWebGpu && generatorInstance) {
+    const meta = AI_ENGINES['gemma-3-270m-webgpu'];
+    const stoppingCriteria = new InterruptableStoppingCriteria();
+    let loopDetected = false;
+    let userAborted = false;
+    let accumulatedRaw = '';
+    let latestClean = '';
 
-  const streamer = new TextStreamer(generatorInstance.tokenizer, {
-    skip_prompt: true,
-    skip_special_tokens: true,
-    callback_function: (piece: string) => {
-      if (loopDetected || userAborted || !piece) return;
-      accumulatedRaw += piece;
-      const cleaned = sanitizeGemmaOutput(accumulatedRaw);
-      const loopCheck = detectAndTrimRepetitionLoop(cleaned);
-      if (loopCheck.looped) {
-        loopDetected = true;
-        latestClean = loopCheck.trimmed;
-        options.onToken(latestClean);
-        stoppingCriteria.interrupt();
-        return;
+    const onExternalAbort = () => {
+      userAborted = true;
+      stoppingCriteria.interrupt();
+    };
+
+    if (options.abortSignal) {
+      if (options.abortSignal.aborted) {
+        onExternalAbort();
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
       }
-      latestClean = cleaned;
-      options.onToken(cleaned);
-    },
-  });
+      options.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
 
-  try {
-    const output = await generatorInstance(messages, {
-      max_new_tokens: 150,
-      do_sample: true,
-      temperature: 0.45,
-      top_k: 30,
-      top_p: 0.85,
-      repetition_penalty: 1.25,
-      no_repeat_ngram_size: 4,
-      streamer,
-      stopping_criteria: [stoppingCriteria],
+    const streamer = new TextStreamer(generatorInstance.tokenizer, {
+      skip_prompt: true,
+      skip_special_tokens: true,
+      callback_function: (piece: string) => {
+        if (loopDetected || userAborted || !piece) return;
+        accumulatedRaw += piece;
+        const cleaned = sanitizeGemmaOutput(accumulatedRaw);
+        const loopCheck = detectAndTrimRepetitionLoop(cleaned);
+        if (loopCheck.looped) {
+          loopDetected = true;
+          latestClean = loopCheck.trimmed;
+          options.onToken(latestClean);
+          stoppingCriteria.interrupt();
+          return;
+        }
+        latestClean = cleaned;
+        options.onToken(cleaned);
+      },
     });
 
-    if (userAborted) {
-      const abortErr = new Error('Aborted');
-      abortErr.name = 'AbortError';
-      throw abortErr;
-    }
+    try {
+      const output = await generatorInstance(messages, {
+        max_new_tokens: 150,
+        do_sample: true,
+        temperature: 0.45,
+        top_k: 30,
+        top_p: 0.85,
+        repetition_penalty: 1.25,
+        no_repeat_ngram_size: 4,
+        streamer,
+        stopping_criteria: [stoppingCriteria],
+      });
 
-    let extracted = '';
-    const firstItem = Array.isArray(output) ? output[0] : undefined;
-    if (firstItem && Array.isArray(firstItem.generated_text)) {
-      const lastMsg = firstItem.generated_text[firstItem.generated_text.length - 1];
-      if (lastMsg && typeof lastMsg.content === 'string') {
-        extracted = sanitizeGemmaOutput(lastMsg.content);
+      if (userAborted) {
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+
+      let extracted = '';
+      const firstItem = Array.isArray(output) ? output[0] : undefined;
+      if (firstItem && Array.isArray(firstItem.generated_text)) {
+        const lastMsg = firstItem.generated_text[firstItem.generated_text.length - 1];
+        if (lastMsg && typeof lastMsg.content === 'string') {
+          extracted = sanitizeGemmaOutput(lastMsg.content);
+        }
+      }
+
+      const finalText = (
+        loopDetected
+          ? latestClean
+          : sanitizeGemmaOutput(accumulatedRaw).trim() || extracted
+      ).trim();
+
+      if (!finalText) {
+        throw new Error('Model tidak menghasilkan teks balasan. Silakan coba kirim ulang pertanyaan.');
+      }
+
+      return {
+        text: finalText,
+        engineLabel: meta.name,
+        durationMs: Math.round(performance.now() - start),
+      };
+    } finally {
+      options.abortSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  if (wllamaInstance && wllamaInstance.isModelLoaded()) {
+    const meta = AI_ENGINES['gemma-3-270m-wasm'];
+    const internalAbort = new AbortController();
+    let loopDetected = false;
+    let accumulatedRaw = '';
+    let latestClean = '';
+
+    const onExternalAbort = () => {
+      internalAbort.abort();
+    };
+    if (options.abortSignal) {
+      if (options.abortSignal.aborted) {
+        internalAbort.abort();
+      } else {
+        options.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
       }
     }
 
-    const finalText = (
-      loopDetected
-        ? latestClean
-        : sanitizeGemmaOutput(accumulatedRaw).trim() || extracted
-    ).trim();
+    try {
+      await wllamaInstance.createChatCompletion({
+        messages,
+        stream: true,
+        max_tokens: 150,
+        temperature: 0.45,
+        temp: 0.45,
+        top_k: 30,
+        top_p: 0.85,
+        min_p: 0.05,
+        repeat_penalty: 1.25,
+        penalty_repeat: 1.25,
+        repeat_last_n: 64,
+        penalty_last_n: 64,
+        presence_penalty: 0.35,
+        penalty_present: 0.35,
+        frequency_penalty: 0.35,
+        penalty_freq: 0.35,
+        dry_multiplier: 0.8,
+        dry_base: 1.75,
+        dry_allowed_length: 2,
+        dry_penalty_last_n: 64,
+        stop: ['<end_of_turn>', '<eos>', '<start_of_turn>'],
+        abortSignal: internalAbort.signal,
+        onData: (chunk) => {
+          if (loopDetected) return;
+          const choice = chunk.choices?.[0];
+          const piece = choice?.delta?.content ?? choice?.text;
+          if (typeof piece === 'string' && piece.length > 0) {
+            accumulatedRaw += piece;
+            const cleaned = sanitizeGemmaOutput(accumulatedRaw);
+            const loopCheck = detectAndTrimRepetitionLoop(cleaned);
+            if (loopCheck.looped) {
+              loopDetected = true;
+              latestClean = loopCheck.trimmed;
+              options.onToken(latestClean);
+              internalAbort.abort();
+              return;
+            }
+            latestClean = cleaned;
+            options.onToken(cleaned);
+          }
+        },
+      });
+    } catch (err) {
+      if (!loopDetected || options.abortSignal?.aborted) {
+        throw err;
+      }
+    } finally {
+      options.abortSignal?.removeEventListener('abort', onExternalAbort);
+    }
 
+    const finalText = (loopDetected ? latestClean : sanitizeGemmaOutput(accumulatedRaw)).trim();
     if (!finalText) {
       throw new Error('Model tidak menghasilkan teks balasan. Silakan coba kirim ulang pertanyaan.');
     }
@@ -547,7 +850,10 @@ export async function streamGemmaReply(options: {
       engineLabel: meta.name,
       durationMs: Math.round(performance.now() - start),
     };
-  } finally {
-    options.abortSignal?.removeEventListener('abort', onExternalAbort);
   }
+
+  const fallbackMeta = AI_ENGINES[options.engineId];
+  throw new Error(
+    `Model ${fallbackMeta.name} belum aktif. Klik tombol "Unduh & Aktifkan Gemma (${fallbackMeta.approxSizeLabel})" terlebih dahulu.`
+  );
 }

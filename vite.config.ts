@@ -34,7 +34,7 @@ export default defineConfig(() => {
           name: 'AI Lokal Pribadi',
           short_name: 'AI Lokal',
           description:
-            'Asisten AI offline pribadi berbasis Gemma 3 270M (WebGPU) di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
+            'Asisten AI offline pribadi berbasis Gemma 3 270M (WebGPU & WASM otomatis) di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
           theme_color: '#2B4ACB',
           background_color: '#0D1117',
           display: 'standalone',

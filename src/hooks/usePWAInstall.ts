@@ -115,7 +115,7 @@ export function useOnlineStatus(): boolean {
 
 declare const __APP_BUILD_ID__: string;
 
-const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v10-webgpu';
+const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v12-hybrid';
 const MODEL_WEIGHT_CACHE_NAME = 'transformers-cache';
 
 async function cleanupObsoleteCaches(): Promise<void> {
