@@ -1,7 +1,8 @@
-// Service Worker AI Lokal Pribadi — Versi Gemma 3 270M (Lokal WASM)
-// Anti-stale cache: selalu bersihkan cache lama dan klaim klien aktif secara otomatis.
+// Service Worker AI Lokal Pribadi — Versi Gemma 3 270M (WebGPU)
+// Anti-stale cache: bersihkan cache versi lama secara otomatis dan klaim klien aktif.
 
-const CACHE_NAME = 'ai-lokal-pribadi-v7-anti-loop';
+const CACHE_NAME = 'ai-lokal-pribadi-v10-webgpu';
+const MODEL_WEIGHT_CACHE_NAME = 'transformers-cache';
 
 declare global {
   interface Window {
@@ -20,13 +21,6 @@ const APP_SHELL_URLS: string[] = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
-];
-
-const WLLAMA_RUNTIME_ASSETS: string[] = [
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/index.js',
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/wasm-from-cdn.js',
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/wasm/wllama.wasm',
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama-compat@4.0.0/wasm/wllama.wasm',
 ];
 
 interface SwExtendableEvent extends Event {
@@ -56,16 +50,16 @@ const sw = self as unknown as SwScope;
 function isModelWeightRequest(url: URL): boolean {
   const pathLower = url.pathname.toLowerCase();
   return (
-    pathLower.endsWith('.gguf') ||
+    pathLower.endsWith('.onnx') ||
+    pathLower.endsWith('.onnx_data') ||
     url.hostname.includes('huggingface.co') ||
     url.hostname.includes('hf.co') ||
     url.hostname.includes('cdn-lfs')
   );
 }
 
-function isRuntimeOrFontCacheable(url: URL): boolean {
+function isFontOrStaticCdnCacheable(url: URL): boolean {
   return (
-    url.hostname === 'cdn.jsdelivr.net' ||
     url.hostname === 'fonts.googleapis.com' ||
     url.hostname === 'fonts.gstatic.com'
   );
@@ -76,7 +70,9 @@ sw.addEventListener('install', (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME);
 
-      const manifestUrls = PRECACHE_MANIFEST.map((entry) => entry.url);
+      const manifestUrls = PRECACHE_MANIFEST
+        .map((entry) => entry.url)
+        .filter((assetUrl) => !assetUrl.toLowerCase().endsWith('.wasm'));
       const localUrls = Array.from(new Set([...APP_SHELL_URLS, ...manifestUrls]));
 
       await Promise.all(
@@ -93,20 +89,6 @@ sw.addEventListener('install', (event) => {
         })
       );
 
-      // Pre-cache aset runtime @wllama/wllama & wllama.wasm agar siap 100% offline
-      await Promise.all(
-        WLLAMA_RUNTIME_ASSETS.map(async (assetUrl) => {
-          try {
-            const res = await fetch(assetUrl, { mode: 'cors' });
-            if (res.ok) {
-              await cache.put(assetUrl, res);
-            }
-          } catch {
-            // Akan di-cache dinamis pada event fetch jika gagal saat install
-          }
-        })
-      );
-
       await sw.skipWaiting();
     })()
   );
@@ -118,7 +100,7 @@ sw.addEventListener('activate', (event) => {
       const cacheKeys = await caches.keys();
       await Promise.all(
         cacheKeys
-          .filter((key) => key !== CACHE_NAME)
+          .filter((key) => key !== CACHE_NAME && key !== MODEL_WEIGHT_CACHE_NAME)
           .map((oldKey) => caches.delete(oldKey))
       );
       await sw.clients.claim();
@@ -138,8 +120,12 @@ sw.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Jangan intercept Range request atau bobot model .gguf (dikelola CacheManager internal wllama)
-  if (request.headers.has('range') || isModelWeightRequest(url)) {
+  // Jangan intercept Range request, bobot model ONNX, atau file .wasm apa pun
+  if (
+    request.headers.has('range') ||
+    url.pathname.toLowerCase().endsWith('.wasm') ||
+    isModelWeightRequest(url)
+  ) {
     return;
   }
 
@@ -155,7 +141,7 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigasi halaman: Network-First dengan fallback ke index.html cache agar selalu segar saat online dan tetap jalan saat offline
+  // Navigasi halaman: Network-First dengan fallback ke index.html cache
   if (request.mode === 'navigate' && url.origin === sw.location.origin) {
     event.respondWith(
       (async () => {
@@ -180,12 +166,14 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Aset aplikasi lokal & runtime @wllama/wllama (termasuk wllama.wasm & font): Cache-First + Network Fallback
-  if (url.origin === sw.location.origin || isRuntimeOrFontCacheable(url)) {
+  // Aset aplikasi lokal & font: Cache-First + Network Fallback
+  if (url.origin === sw.location.origin || isFontOrStaticCdnCacheable(url)) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_NAME);
-        const cached = await cache.match(request, { ignoreSearch: url.origin === sw.location.origin });
+        const cached = await cache.match(request, {
+          ignoreSearch: url.origin === sw.location.origin,
+        });
         if (cached) {
           return cached;
         }

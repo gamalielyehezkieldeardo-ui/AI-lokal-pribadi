@@ -115,7 +115,8 @@ export function useOnlineStatus(): boolean {
 
 declare const __APP_BUILD_ID__: string;
 
-const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v7-anti-loop';
+const CURRENT_SW_CACHE_NAME = 'ai-lokal-pribadi-v10-webgpu';
+const MODEL_WEIGHT_CACHE_NAME = 'transformers-cache';
 
 async function cleanupObsoleteCaches(): Promise<void> {
   if (typeof caches === 'undefined') return;
@@ -123,7 +124,7 @@ async function cleanupObsoleteCaches(): Promise<void> {
     const keys = await caches.keys();
     await Promise.all(
       keys
-        .filter((key) => key !== CURRENT_SW_CACHE_NAME)
+        .filter((key) => key !== CURRENT_SW_CACHE_NAME && key !== MODEL_WEIGHT_CACHE_NAME)
         .map((key) => caches.delete(key))
     );
   } catch {
@@ -143,22 +144,17 @@ export function useServiceWorkerOfflineReady() {
       typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev';
 
     if (import.meta.env.DEV) {
+      const hadDevController = Boolean(navigator.serviceWorker.controller);
       void navigator.serviceWorker
         .getRegistrations()
-        .then((registrations) =>
-          Promise.all(
-            registrations
-              .filter((reg) => {
-                const scriptUrl =
-                  reg.active?.scriptURL ||
-                  reg.waiting?.scriptURL ||
-                  reg.installing?.scriptURL ||
-                  '';
-                return scriptUrl.includes('dev-sw.js');
-              })
-              .map((reg) => reg.unregister())
-          )
-        )
+        .then(async (registrations) => {
+          if (registrations.length === 0) return;
+          await Promise.all(registrations.map((reg) => reg.unregister()));
+          if (hadDevController && !sessionStorage.getItem('ai_lokal_dev_sw_unregistered')) {
+            sessionStorage.setItem('ai_lokal_dev_sw_unregistered', '1');
+            window.location.reload();
+          }
+        })
         .catch(() => {
           // Ignore unregister errors
         });
@@ -171,9 +167,16 @@ export function useServiceWorkerOfflineReady() {
 
     const triggerUpdateCheck = () => {
       if (!navigator.onLine || !swRegistration) return;
-      void swRegistration.update().catch(() => {
-        // Ignore transient network errors when checking SW update
-      });
+      void swRegistration
+        .update()
+        .then(() => {
+          if (swRegistration?.waiting) {
+            swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        })
+        .catch(() => {
+          // Ignore transient network errors when checking SW update
+        });
     };
 
     const handleControllerChange = () => {
@@ -195,6 +198,9 @@ export function useServiceWorkerOfflineReady() {
       onRegisteredSW(_swUrl, registration) {
         setSwReady(true);
         swRegistration = registration;
+        if (registration?.waiting) {
+          registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
         triggerUpdateCheck();
       },
     });

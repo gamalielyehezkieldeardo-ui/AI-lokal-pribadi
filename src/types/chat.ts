@@ -1,12 +1,20 @@
-export type AiEngineId = 'gemma-3-270m-wasm';
+export type AiEngineId = 'gemma-3-270m-webgpu';
 
 export type GemmaModelStatus =
   | 'checking'
+  | 'unsupported'
   | 'idle'
   | 'downloading'
   | 'loading'
   | 'ready'
   | 'error';
+
+export interface WebGPUCapabilityInfo {
+  checked: boolean;
+  supported: boolean;
+  fp16Supported: boolean;
+  reason?: string;
+}
 
 export interface GemmaRuntimeState {
   status: GemmaModelStatus;
@@ -60,23 +68,20 @@ export interface EngineMetadata {
   name: string;
   shortName: string;
   sizeLabel: string;
-  modelUrl: string;
-  nCtx: number;
+  modelId: string;
   description: string;
 }
 
-export const GEMMA_MODEL_URL =
-  'https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q4_K_M.gguf';
+export const GEMMA_WEBGPU_MODEL_ID = 'onnx-community/gemma-3-270m-it-ONNX';
 
 export const AI_ENGINES: Record<AiEngineId, EngineMetadata> = {
-  'gemma-3-270m-wasm': {
-    id: 'gemma-3-270m-wasm',
-    name: 'Gemma 3 270M (Lokal WASM)',
-    shortName: 'Gemma 3 270M (Lokal WASM)',
-    sizeLabel: '~250 MB · CPU WASM · Bahasa Indonesia',
-    modelUrl: GEMMA_MODEL_URL,
-    nCtx: 2048,
+  'gemma-3-270m-webgpu': {
+    id: 'gemma-3-270m-webgpu',
+    name: 'Gemma 3 270M (WebGPU)',
+    shortName: 'Gemma 3 270M (WebGPU)',
+    sizeLabel: '~280 MB · WebGPU GPU · Bahasa Indonesia',
+    modelId: GEMMA_WEBGPU_MODEL_ID,
     description:
-      'Model bahasa Gemma 3 270M terkuantisasi (Q4_K_M) yang berjalan 100% di CPU perangkat lewat WebAssembly (@wllama/wllama) tanpa perlu WebGPU.',
+      'Model bahasa Gemma 3 270M terkuantisasi (q4f16/q4) yang berjalan secara eksklusif menggunakan akselerasi WebGPU di GPU perangkat Anda.',
   },
 };

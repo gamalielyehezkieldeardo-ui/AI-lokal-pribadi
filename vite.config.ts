@@ -34,7 +34,7 @@ export default defineConfig(() => {
           name: 'AI Lokal Pribadi',
           short_name: 'AI Lokal',
           description:
-            'Asisten AI offline pribadi berbasis Gemma 3 270M (Lokal WASM) di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
+            'Asisten AI offline pribadi berbasis Gemma 3 270M (WebGPU) di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
           theme_color: '#2B4ACB',
           background_color: '#0D1117',
           display: 'standalone',
@@ -73,13 +73,59 @@ export default defineConfig(() => {
         } as Record<string, unknown>,
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          globIgnores: ['**/*.wasm'],
+          maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
         },
         devOptions: {
           enabled: false,
           type: 'module',
         },
       }),
+      // Dev-only middleware: if a browser still has an old SW (/sw.js or /dev-sw.js) registered
+      // on the dev origin, serve a valid JS self-unregistering SW instead of Vite's HTML fallback
+      // so the browser can escape stale WASM caches immediately.
+      {
+        name: 'dev-sw-self-unregister',
+        apply: 'serve',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const pathname = (req.url || '').split('?')[0];
+            if (pathname === '/sw.js' || pathname === '/dev-sw.js') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+              res.end(`
+                self.addEventListener('install', () => {
+                  self.skipWaiting();
+                });
+                self.addEventListener('activate', (event) => {
+                  event.waitUntil((async () => {
+                    try {
+                      const keys = await caches.keys();
+                      await Promise.all(
+                        keys
+                          .filter((k) => k !== 'transformers-cache')
+                          .map((k) => caches.delete(k))
+                      );
+                    } catch (_) {}
+                    try {
+                      await self.registration.unregister();
+                    } catch (_) {}
+                    try {
+                      const clients = await self.clients.matchAll({ type: 'window' });
+                      for (const client of clients) {
+                        client.navigate(client.url);
+                      }
+                    } catch (_) {}
+                  })());
+                });
+              `);
+              return;
+            }
+            next();
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
