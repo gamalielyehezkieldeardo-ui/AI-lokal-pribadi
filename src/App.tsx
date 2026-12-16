@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Cpu,
   Download,
   FileUp,
   FolderOpen,
@@ -24,12 +25,11 @@ import { PWAInstallButton } from './components/PWAInstallModal';
 import { SaveChatSheet } from './components/SaveChatSheet';
 import { useOnlineStatus, useServiceWorkerOfflineReady } from './hooks/usePWAInstall';
 import {
-  detectOptimalEngine,
   getDeviceMemoryInfo,
-  isGemmaCachedOffline,
-  isGemmaModelLoaded,
-  loadGemmaModel,
-  streamGemmaReply,
+  isModelCachedOffline,
+  isModelLoaded,
+  loadT5Model,
+  streamT5Reply,
 } from './services/localAiEngine';
 import {
   AI_ENGINES,
@@ -37,7 +37,7 @@ import {
   type ChatMessage,
   type ChatSessionRecord,
   type DownloadedFileRecord,
-  type GemmaRuntimeState,
+  type ModelRuntimeState,
 } from './types/chat';
 import {
   downloadTextFile,
@@ -64,11 +64,14 @@ import {
 
 const DRAFT_STORAGE_KEY = 'ai_lokal_active_draft_v2';
 const THEME_STORAGE_KEY = 'ai_lokal_theme_v1';
+const ENGINE_STORAGE_KEY = 'local_ai_selected_engine_v1';
+
+const ENGINE_ORDER: AiEngineId[] = ['lamini-flan-t5', 'flan-t5-small'];
 
 const STARTER_PROMPTS = [
-  'Jelaskan secara singkat cara menjaga kesehatan mata saat bekerja di depan layar.',
-  'Buatkan 5 ide menu sarapan sehat yang praktis dan murah.',
-  'Bantu buatkan draf pesan sopan untuk menjadwalkan ulang rapat besok pagi.',
+  'Explain briefly how to protect your eyes when working in front of a screen.',
+  'Suggest 5 healthy, quick, and budget-friendly breakfast ideas.',
+  'Help draft a polite email to reschedule tomorrow morning’s meeting.',
 ];
 
 interface NoticeBanner {
@@ -78,7 +81,19 @@ interface NoticeBanner {
 }
 
 function createSessionId(): string {
-  return `sesi-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  return `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function getInitialEngine(): AiEngineId {
+  try {
+    const saved = localStorage.getItem(ENGINE_STORAGE_KEY);
+    if (saved === 'flan-t5-small' || saved === 'lamini-flan-t5') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return 'lamini-flan-t5';
 }
 
 export default function App() {
@@ -122,11 +137,14 @@ export default function App() {
   const [activeFilename, setActiveFilename] = useState<string>(() => {
     try {
       const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
-      if (!raw) return 'obrolan-baru.json';
+      if (!raw) return 'new-chat.json';
       const parsed = JSON.parse(raw) as { filename?: string };
-      return parsed.filename || 'obrolan-baru.json';
+      if (!parsed.filename || parsed.filename === 'obrolan-baru.json') {
+        return 'new-chat.json';
+      }
+      return parsed.filename;
     } catch {
-      return 'obrolan-baru.json';
+      return 'new-chat.json';
     }
   });
 
@@ -142,17 +160,22 @@ export default function App() {
   });
 
   const [createdAt, setCreatedAt] = useState<string>(() => new Date().toISOString());
-  const [activeEngine, setActiveEngine] = useState<AiEngineId>('gemma-3-270m-webgpu');
+  const [activeEngine, setActiveEngine] = useState<AiEngineId>(getInitialEngine);
 
-  const [gemmaState, setGemmaState] = useState<GemmaRuntimeState>({
-    status: isGemmaModelLoaded() ? 'ready' : 'checking',
-    progress: isGemmaModelLoaded() ? 100 : 0,
-    loadedBytes: 0,
-    totalBytes: 0,
-    statusText: isGemmaModelLoaded()
-      ? 'Gemma Siap Offline'
-      : 'Mendeteksi akselerasi GPU & cache model...',
-    cachedOffline: isGemmaModelLoaded(),
+  const [modelState, setModelState] = useState<ModelRuntimeState>(() => {
+    const initialId = getInitialEngine();
+    const loaded = isModelLoaded(initialId);
+    const meta = AI_ENGINES[initialId];
+    return {
+      status: loaded ? 'ready' : 'checking',
+      progress: loaded ? 100 : 0,
+      loadedBytes: loaded ? meta.approxBytes : 0,
+      totalBytes: loaded ? meta.approxBytes : 0,
+      statusText: loaded
+        ? `${meta.name} Ready Offline`
+        : 'Checking browser model cache...',
+      cachedOffline: loaded,
+    };
   });
 
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
@@ -187,54 +210,60 @@ export default function App() {
     setSessions(list);
   }, []);
 
-  // Deteksi WebGPU otomatis: pakai WebGPU jika didukung, atau otomatis pindah ke WASM tanpa peringatan
+  // Persist selected model ID
+  useEffect(() => {
+    try {
+      localStorage.setItem(ENGINE_STORAGE_KEY, activeEngine);
+    } catch {
+      // Ignore storage error
+    }
+  }, [activeEngine]);
+
+  // Check cache & auto-load selected T5 model if already cached offline
   useEffect(() => {
     let cancelled = false;
-    const initEngineAndCacheCheck = async () => {
-      const { engineId } = await detectOptimalEngine();
-      if (cancelled) return;
-      setActiveEngine(engineId);
-      const engineMeta = AI_ENGINES[engineId];
+    const engineMeta = AI_ENGINES[activeEngine];
 
-      if (isGemmaModelLoaded(engineId)) {
-        setGemmaState({
+    const initEngineAndCacheCheck = async () => {
+      if (isModelLoaded(activeEngine)) {
+        setModelState({
           status: 'ready',
           progress: 100,
           loadedBytes: engineMeta.approxBytes,
           totalBytes: engineMeta.approxBytes,
-          statusText:
-            engineId === 'gemma-3-270m-webgpu'
-              ? 'Gemma Siap Offline (WebGPU)'
-              : 'Gemma Siap Offline (WASM)',
+          statusText: `${engineMeta.name} Ready Offline`,
           cachedOffline: true,
         });
         return;
       }
 
-      const cached = await isGemmaCachedOffline(engineId);
+      setModelState({
+        status: 'checking',
+        progress: 0,
+        loadedBytes: 0,
+        totalBytes: 0,
+        statusText: `Checking ${engineMeta.name} cache...`,
+        cachedOffline: false,
+      });
+
+      const cached = await isModelCachedOffline(activeEngine);
       if (cancelled) return;
 
       if (cached) {
         try {
-          await loadGemmaModel(
-            engineId,
-            (next) => {
-              if (!cancelled) setGemmaState(next);
-            },
-            (resolved) => {
-              if (!cancelled) setActiveEngine(resolved);
-            }
-          );
+          await loadT5Model(activeEngine, (next) => {
+            if (!cancelled) setModelState(next);
+          });
         } catch {
-          // Status galat sudah diatur oleh callback loadGemmaModel
+          // Error state is already handled via loadT5Model callback
         }
       } else {
-        setGemmaState({
+        setModelState({
           status: 'idle',
           progress: 0,
           loadedBytes: 0,
           totalBytes: 0,
-          statusText: `Menunggu konfirmasi unduhan (${engineMeta.approxSizeLabel})`,
+          statusText: `Ready to download (${engineMeta.approxSizeLabel})`,
           cachedOffline: false,
         });
       }
@@ -244,30 +273,38 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeEngine]);
 
-  const handleActivateGemma = async () => {
+  const handleSelectEngine = (nextEngine: AiEngineId) => {
+    if (nextEngine === activeEngine || isGenerating) return;
+    if (modelState.status === 'downloading' || modelState.status === 'loading') {
+      showNotice('info', 'Please wait until the current model finishes loading.');
+      return;
+    }
+    setActiveEngine(nextEngine);
+  };
+
+  const handleActivateModel = async () => {
     if (
-      gemmaState.status === 'downloading' ||
-      gemmaState.status === 'loading' ||
-      gemmaState.status === 'ready'
+      modelState.status === 'downloading' ||
+      modelState.status === 'loading' ||
+      modelState.status === 'ready'
     ) {
       return;
     }
 
     try {
-      const resolvedEngine = await loadGemmaModel(
-        activeEngine,
-        (next) => setGemmaState(next),
-        (eng) => setActiveEngine(eng)
-      );
-      const resolvedMeta = AI_ENGINES[resolvedEngine];
+      const loadedId = await loadT5Model(activeEngine, (next) => setModelState(next));
+      const meta = AI_ENGINES[loadedId];
       showNotice(
         'success',
-        `${resolvedMeta.name} aktif dan tersimpan di cache browser. Kunjungan berikutnya otomatis siap offline.`
+        `${meta.name} is active and cached in your browser. Future visits will automatically load offline.`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal mengaktifkan Gemma 3 270M.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Failed to activate ${AI_ENGINES[activeEngine].name}.`;
       showNotice('error', msg);
     }
   };
@@ -307,7 +344,7 @@ export default function App() {
     }
   }, [activeSessionId, activeFilename, messages, downloadedFiles]);
 
-  // Keep IndexedDB history synced whenever messages or downloadedFiles update (wait until streaming ends to avoid excessive writes)
+  // Keep IndexedDB history synced whenever messages or downloadedFiles update
   const upsertSessionToHistory = useCallback(
     async (
       sessionId: string,
@@ -385,7 +422,7 @@ export default function App() {
         const ok = await writeContentToFileHandle(handle, json);
         if (ok) {
           setLastSavedAt(
-            new Date().toLocaleTimeString('id-ID', {
+            new Date().toLocaleTimeString('en-US', {
               hour: '2-digit',
               minute: '2-digit',
               second: '2-digit',
@@ -395,7 +432,7 @@ export default function App() {
       } catch {
         showNotice(
           'error',
-          'Gagal menulis otomatis ke file. Gunakan tombol Simpan untuk mengunduh cadangan.'
+          'Auto-Save failed to write to the file. Use the Save button to download a backup.'
         );
       }
     },
@@ -410,7 +447,7 @@ export default function App() {
         const parsed = parseImportedChatFile(file.name, text);
         const nextSessionId = createSessionId();
         const nextCreatedAt = parsed.createdAt || new Date().toISOString();
-        const nextEngine: AiEngineId = activeEngine;
+        const nextEngine: AiEngineId = parsed.engine || activeEngine;
 
         const fileEntry: DownloadedFileRecord[] = handle
           ? [
@@ -438,7 +475,7 @@ export default function App() {
           setAutoSaveHandle(handle);
           await saveFileHandleForSession(nextSessionId, 'autosave', file.name, handle);
           setLastSavedAt(
-            new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+            new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
           );
         } else {
           setAutoSaveHandle(null);
@@ -456,10 +493,10 @@ export default function App() {
 
         showNotice(
           'success',
-          `Memulihkan ${parsed.messages.length} pesan dari "${file.name}". Konteks siap dilanjutkan secara offline.`
+          `Restored ${parsed.messages.length} messages from "${file.name}". Ready to continue offline.`
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Format file tidak dikenali.';
+        const msg = err instanceof Error ? err.message : 'Unrecognized file format.';
         showNotice('error', msg);
       }
     },
@@ -476,7 +513,7 @@ export default function App() {
         const file = await handle.getFile();
         await loadFileIntoSession(file, handle);
       } catch {
-        showNotice('error', 'Tidak dapat membuka file dari peluncur PWA.');
+        showNotice('error', 'Unable to open file from PWA launcher.');
       }
     });
   }, [loadFileIntoSession, showNotice]);
@@ -519,7 +556,7 @@ export default function App() {
     setAutoSaveHandle(null);
     setLastSavedAt(null);
     setDownloadedFiles([]);
-    setActiveFilename('obrolan-baru.json');
+    setActiveFilename('new-chat.json');
     setCreatedAt(new Date().toISOString());
     try {
       localStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -530,7 +567,7 @@ export default function App() {
 
   const handleNewChat = () => {
     resetActiveWorkspace();
-    showNotice('info', 'Sesi obrolan baru dimulai.');
+    showNotice('info', 'Started a new conversation.');
   };
 
   const registerSavedFile = useCallback(
@@ -569,12 +606,12 @@ export default function App() {
       await syncAutoSaveFile(handle, messages, handle.name, activeEngine, createdAt);
       await registerSavedFile(handle.name, 'json', true, handle, 'autosave');
       setSaveSheetOpen(false);
-      showNotice('success', `Auto-Save real-time terhubung ke "${handle.name}".`);
+      showNotice('success', `Real-time Auto-Save linked to "${handle.name}".`);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
       showNotice(
         'error',
-        'Mode Auto-Save langsung dibatasi oleh context browser ini. Gunakan tombol Simpan .JSON/.AICHAT/.TXT.'
+        'Direct Auto-Save is restricted in this browser context. Use the Save .JSON/.AICHAT/.TXT buttons instead.'
       );
     }
   };
@@ -597,14 +634,14 @@ export default function App() {
             setActiveFilename(handle.name);
           }
           setLastSavedAt(
-            new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+            new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
           );
           await saveOpfsFileCopy(activeSessionId, handle.name, content);
           await registerSavedFile(handle.name, format, true, handle, 'downloaded');
           setSaveSheetOpen(false);
           showNotice(
             'success',
-            `File "${handle.name}" tersimpan langsung ke perangkat dan tertaut dengan riwayat ini.`
+            `Saved "${handle.name}" directly to your device and linked it to this history.`
           );
           return;
         }
@@ -618,12 +655,12 @@ export default function App() {
       setActiveFilename(defaultFilename);
     }
     setLastSavedAt(
-      new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
     );
     await saveOpfsFileCopy(activeSessionId, defaultFilename, content);
     await registerSavedFile(defaultFilename, format, false);
     setSaveSheetOpen(false);
-    showNotice('success', `File "${defaultFilename}" berhasil diunduh.`);
+    showNotice('success', `Downloaded "${defaultFilename}".`);
   };
 
   const handleSelectHistorySession = async (session: ChatSessionRecord) => {
@@ -636,12 +673,15 @@ export default function App() {
     const restoredHandle = await getAutoSaveHandleForSession(session.id);
     setAutoSaveHandle(restoredHandle);
     setLastSavedAt(
-      new Date(session.updatedAt).toLocaleTimeString('id-ID', {
+      new Date(session.updatedAt).toLocaleTimeString('en-US', {
         hour: '2-digit',
         minute: '2-digit',
       })
     );
-    showNotice('info', `Membuka riwayat "${session.filename}" (${session.messages.length} pesan).`);
+    showNotice(
+      'info',
+      `Opened history "${session.filename}" (${session.messages.length} ${session.messages.length === 1 ? 'message' : 'messages'}).`
+    );
   };
 
   const handleConfirmDeleteSession = async (session: ChatSessionRecord) => {
@@ -655,15 +695,15 @@ export default function App() {
     if (result.deletedPhysicalFiles.length > 0) {
       showNotice(
         'success',
-        `Riwayat "${session.filename}" dan file fisik (${result.deletedPhysicalFiles.join(', ')}) berhasil dihapus selamanya.`
+        `History "${session.filename}" and physical files (${result.deletedPhysicalFiles.join(', ')}) were permanently deleted.`
       );
     } else if (result.browserDownloadNotes.length > 0) {
       showNotice(
         'info',
-        `Riwayat "${session.filename}" dan salinan file di aplikasi (${result.browserDownloadNotes.join(', ')}) telah dihapus selamanya. Jika masih ada salinan di folder Downloads browser, hapus manual dari File Manager.`
+        `History "${session.filename}" and in-app file copies (${result.browserDownloadNotes.join(', ')}) were permanently deleted. If copies remain in your browser Downloads folder, remove them manually in your File Manager.`
       );
     } else {
-      showNotice('success', `Riwayat "${session.filename}" berhasil dihapus selamanya.`);
+      showNotice('success', `History "${session.filename}" was permanently deleted.`);
     }
   };
 
@@ -677,10 +717,10 @@ export default function App() {
 
     const activeMeta = AI_ENGINES[activeEngine];
 
-    if (gemmaState.status !== 'ready') {
+    if (modelState.status !== 'ready') {
       showNotice(
         'info',
-        `Silakan klik tombol "Unduh & Aktifkan Gemma (${activeMeta.approxSizeLabel})" terlebih dahulu sebelum mulai chat.`
+        `Please click "Download & Activate ${activeMeta.name} (${activeMeta.approxSizeLabel})" before starting a chat.`
       );
       return;
     }
@@ -710,7 +750,7 @@ export default function App() {
     setStreamingMessageId(assistantId);
 
     let currentFilename = activeFilename;
-    if (priorMessages.length === 0 && activeFilename === 'obrolan-baru.json' && !autoSaveHandle) {
+    if (priorMessages.length === 0 && activeFilename === 'new-chat.json' && !autoSaveHandle) {
       const slug = sanitizeBaseFilename(content.split(/\s+/).slice(0, 4).join('-'));
       currentFilename = `${slug}.json`;
       setActiveFilename(currentFilename);
@@ -723,7 +763,7 @@ export default function App() {
     const startedAt = performance.now();
 
     try {
-      const reply = await streamGemmaReply({
+      const reply = await streamT5Reply({
         engineId: activeEngine,
         prompt: content,
         history: priorMessages,
@@ -768,7 +808,7 @@ export default function App() {
           {
             id: assistantId,
             role: 'assistant',
-            content: `${latestStreamedText.trim()}\n\n_(Dihentikan oleh pengguna)_`,
+            content: `${latestStreamedText.trim()}\n\n_(Stopped by user)_`,
             timestamp: new Date().toISOString(),
             engineLabel: activeMeta.name,
             durationMs: elapsed,
@@ -784,17 +824,17 @@ export default function App() {
         );
       } else {
         const errText = isAborted
-          ? 'Pembuatan jawaban dibatalkan.'
+          ? 'Response generation was canceled.'
           : err instanceof Error
           ? err.message
-          : `Terjadi kendala saat memproses jawaban ${activeMeta.name}.`;
+          : `An error occurred while generating a response with ${activeMeta.name}.`;
         const fallbackMessages: ChatMessage[] = [
           ...priorMessages,
           userMsg,
           {
             id: assistantId,
             role: 'assistant',
-            content: `Tidak dapat memproses pesan saat ini: ${errText}`,
+            content: `Unable to process message right now: ${errText}`,
             timestamp: new Date().toISOString(),
             engineLabel: activeMeta.name,
           },
@@ -833,26 +873,63 @@ export default function App() {
   };
 
   const activeEngineMeta = AI_ENGINES[activeEngine];
-  const isModelReady = gemmaState.status === 'ready';
+  const isModelReady = modelState.status === 'ready';
   const isModelBusy =
-    gemmaState.status === 'downloading' ||
-    gemmaState.status === 'loading' ||
-    gemmaState.status === 'checking';
+    modelState.status === 'downloading' ||
+    modelState.status === 'loading' ||
+    modelState.status === 'checking';
 
   const statusLabel =
-    gemmaState.status === 'ready'
-      ? 'Gemma Siap Offline'
-      : gemmaState.status === 'downloading'
-      ? `Mengunduh (${gemmaState.progress}%)`
-      : gemmaState.status === 'loading'
-      ? 'Memuat Model...'
-      : gemmaState.status === 'checking'
-      ? 'Memeriksa Perangkat...'
-      : gemmaState.status === 'error'
-      ? 'Gagal Memuat'
+    modelState.status === 'ready'
+      ? `${activeEngineMeta.shortName} Ready Offline`
+      : modelState.status === 'downloading'
+      ? `Downloading (${modelState.progress}%)`
+      : modelState.status === 'loading'
+      ? 'Loading Model...'
+      : modelState.status === 'checking'
+      ? 'Checking Cache...'
+      : modelState.status === 'error'
+      ? 'Load Failed'
       : swReady
-      ? 'Siap Diunduh'
-      : 'Belum Aktif';
+      ? 'Ready to Download'
+      : 'Not Active';
+
+  const renderModelSelector = () => (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {ENGINE_ORDER.map((id) => {
+        const meta = AI_ENGINES[id];
+        const selected = id === activeEngine;
+        const cachedOrLoaded = isModelLoaded(id);
+        return (
+          <button
+            key={id}
+            type="button"
+            disabled={isModelBusy || isGenerating}
+            onClick={() => handleSelectEngine(id)}
+            className={`flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+              selected
+                ? 'border-[#2B4ACB] bg-[#2B4ACB]/[0.06] dark:border-[#5C7CFA] dark:bg-[#5C7CFA]/10'
+                : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-[#0D1117]/60 dark:hover:border-slate-700'
+            }`}
+          >
+            <div className="flex w-full items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                {meta.name}
+              </span>
+              <span className="font-mono text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                {cachedOrLoaded ? 'Loaded' : meta.approxSizeLabel}
+              </span>
+            </div>
+            <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              {id === 'lamini-flan-t5'
+                ? '248M · Better reasoning & detail'
+                : '80M · Faster & ultra lightweight'}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
 
   const renderActivationPanel = (compact = false) => {
     if (isModelReady) return null;
@@ -863,26 +940,33 @@ export default function App() {
           compact ? 'mb-4' : 'mt-6'
         } rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#161B22]`}
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mb-3.5">
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Choose Local Model
+          </p>
+          {renderModelSelector()}
+        </div>
+
+        <div className="flex flex-col gap-3 border-t border-slate-100 pt-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800/80">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               {activeEngineMeta.name}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              {activeEngine === 'gemma-3-270m-webgpu'
-                ? 'Perangkat Anda mendukung WebGPU. Model AI otomatis berjalan dengan akselerasi GPU dan tersimpan di cache browser agar siap offline.'
-                : 'Model AI otomatis berjalan di perangkat Anda menggunakan WebAssembly (WASM) dan tersimpan di cache browser agar langsung siap offline tanpa perlu WebGPU.'}
+              {activeEngineMeta.description}
             </p>
           </div>
 
-          {(gemmaState.status === 'idle' || gemmaState.status === 'error') && (
+          {(modelState.status === 'idle' || modelState.status === 'error') && (
             <button
               type="button"
-              onClick={() => void handleActivateGemma()}
+              onClick={() => void handleActivateModel()}
               className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-[#2B4ACB] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB] whitespace-nowrap"
             >
               <Download className="h-4 w-4 shrink-0" />
-              <span>Unduh &amp; Aktifkan Gemma ({activeEngineMeta.approxSizeLabel})</span>
+              <span>
+                Download &amp; Activate ({activeEngineMeta.approxSizeLabel})
+              </span>
             </button>
           )}
         </div>
@@ -892,9 +976,9 @@ export default function App() {
           <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              Catatan perangkat: RAM terdeteksi di bawah 4 GB
-              {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}. Proses
-              pemuatan dan pembuatan jawaban model mungkin terasa agak lambat.
+              Device note: Detected RAM is under 4 GB
+              {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}. Try{' '}
+              <strong>Flan-T5 Small (~91 MB)</strong> for smoother performance.
             </span>
           </div>
         )}
@@ -905,29 +989,29 @@ export default function App() {
             <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 tabular-nums">
               <span className="inline-flex items-center gap-2 truncate">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#2B4ACB] dark:text-[#5C7CFA]" />
-                <span className="truncate">{gemmaState.statusText}</span>
+                <span className="truncate">{modelState.statusText}</span>
               </span>
-              <span className="shrink-0 font-mono">{gemmaState.progress}%</span>
+              <span className="shrink-0 font-mono">{modelState.progress}%</span>
             </div>
             <div
               className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
               role="progressbar"
-              aria-valuenow={gemmaState.progress}
+              aria-valuenow={modelState.progress}
               aria-valuemin={0}
               aria-valuemax={100}
             >
               <div
                 className="h-full rounded-full bg-[#2B4ACB] transition-all duration-300 dark:bg-[#5C7CFA]"
-                style={{ width: `${Math.max(4, gemmaState.progress)}%` }}
+                style={{ width: `${Math.max(4, modelState.progress)}%` }}
               />
             </div>
           </div>
         )}
 
         {/* Error feedback */}
-        {gemmaState.status === 'error' && gemmaState.errorMessage && (
+        {modelState.status === 'error' && modelState.errorMessage && (
           <p className="mt-3 text-xs leading-relaxed text-rose-700 dark:text-rose-300">
-            {gemmaState.errorMessage}
+            {modelState.errorMessage}
           </p>
         )}
       </div>
@@ -950,7 +1034,7 @@ export default function App() {
         accept=".json,.aichat,.txt"
         onChange={handleFileInputChange}
         className="hidden"
-        aria-label="Buka file chat dari perangkat"
+        aria-label="Open chat file from device"
       />
 
       {/* Top Bar: Compact 56px single-row header */}
@@ -960,11 +1044,11 @@ export default function App() {
           <div className="flex min-w-0 items-center gap-2 text-left whitespace-nowrap shrink-0">
             <img
               src="/icon.svg"
-              alt="Ikon AI Lokal"
+              alt="Local AI icon"
               className="h-7 w-7 shrink-0 rounded-lg"
             />
             <span className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              AI Lokal
+              Local AI
             </span>
           </div>
 
@@ -973,50 +1057,50 @@ export default function App() {
             <button
               type="button"
               onClick={() => setHistorySheetOpen(true)}
-              title="Riwayat Pesan & Hapus"
+              title="Saved Chat History & Delete"
               className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
             >
               <History className="h-4 w-4" />
               <span className="hidden xl:inline">
-                Riwayat{sessions.length > 0 ? ` (${sessions.length})` : ''}
+                History{sessions.length > 0 ? ` (${sessions.length})` : ''}
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => void handleOpenFileClick()}
-              title="Buka & Lanjutkan File Chat (.json, .aichat, .txt)"
+              title="Open & Continue Chat File (.json, .aichat, .txt)"
               className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
             >
               <FolderOpen className="h-4 w-4" />
-              <span className="hidden xl:inline">Buka File</span>
+              <span className="hidden xl:inline">Open File</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSaveSheetOpen(true)}
-              title="Simpan Chat ke File Perangkat"
+              title="Save Chat to Device File"
               className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
             >
               <Save className="h-4 w-4" />
-              <span className="hidden xl:inline">Simpan</span>
+              <span className="hidden xl:inline">Save</span>
             </button>
 
             <button
               type="button"
               onClick={handleNewChat}
-              title="Mulai Chat Baru"
+              title="Start New Chat"
               className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:px-2 whitespace-nowrap shrink-0"
             >
               <MessageSquarePlus className="h-4 w-4" />
-              <span className="hidden xl:inline">Baru</span>
+              <span className="hidden xl:inline">New</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsDark((prev) => !prev)}
-              aria-label={isDark ? 'Aktifkan tema terang' : 'Aktifkan tema gelap'}
-              title={isDark ? 'Tema Terang' : 'Tema Gelap'}
+              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={isDark ? 'Light Theme' : 'Dark Theme'}
               className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white shrink-0"
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -1035,13 +1119,13 @@ export default function App() {
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 truncate font-mono text-slate-800 dark:text-slate-200">
                 <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#2B4ACB] dark:text-[#5C7CFA]" />
-                <span className="truncate">File Aktif: {activeFilename}</span>
+                <span className="truncate">Active File: {activeFilename}</span>
               </span>
               {autoSaveHandle && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                    Auto-Save Aktif{lastSavedAt ? ` (${lastSavedAt})` : ''}
+                    Auto-Save Active{lastSavedAt ? ` (${lastSavedAt})` : ''}
                   </span>
                 </>
               )}
@@ -1052,7 +1136,7 @@ export default function App() {
                 className={`inline-flex items-center gap-1 font-medium tabular-nums ${
                   isModelReady
                     ? 'text-emerald-700 dark:text-emerald-400'
-                    : gemmaState.status === 'error'
+                    : modelState.status === 'error'
                     ? 'text-rose-700 dark:text-rose-400'
                     : 'text-[#2B4ACB] dark:text-[#5C7CFA]'
                 }`}
@@ -1065,14 +1149,27 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
                     <WifiOff className="h-3.5 w-3.5" />
-                    <span>Mode Pesawat</span>
+                    <span>Offline Mode</span>
                   </span>
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <span className="font-medium text-slate-700 dark:text-slate-300">
-                {activeEngineMeta.name}
-              </span>
+              <label className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
+                <Cpu className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                <select
+                  aria-label="Select local AI model"
+                  value={activeEngine}
+                  disabled={isModelBusy || isGenerating}
+                  onChange={(e) => handleSelectEngine(e.target.value as AiEngineId)}
+                  className="cursor-pointer rounded-md bg-transparent py-0.5 pr-1 font-medium text-slate-800 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:text-slate-200"
+                >
+                  {ENGINE_ORDER.map((id) => (
+                    <option key={id} value={id} className="bg-white text-slate-900 dark:bg-[#161B22] dark:text-white">
+                      {AI_ENGINES[id].name}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
           </div>
 
@@ -1096,9 +1193,9 @@ export default function App() {
             <div className="mb-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>
-                Perangkat terdeteksi memiliki RAM di bawah 4 GB
-                {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}; respons
-                model mungkin sedikit lebih lambat.
+                Detected device RAM is under 4 GB
+                {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}; model
+                responses may take slightly longer.
               </span>
             </div>
           )}
@@ -1108,24 +1205,14 @@ export default function App() {
             <div className="flex flex-1 flex-col justify-center py-6">
               <div className="mx-auto w-full max-w-xl">
                 <h1 className="text-balance text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-                  AI Lokal Pribadi di Perangkat Anda
+                  Private Local AI on Your Device
                 </h1>
                 <p className="mt-2.5 text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-                  {activeEngine === 'gemma-3-270m-wasm' ? (
-                    <>
-                      Untuk saat ini Anda sedang memakai <strong>Gemma 3 270M ( WASM )</strong>{' '}
-                      karena perangkat Anda saat ini belum mendukung WebGPU, maka sistem otomatis
-                      memilih pakai WASM. Percakapan ini tidak mengirim obrolan ke server mana pun.{' '}
-                    </>
-                  ) : (
-                    <>
-                      Ditenagai <strong>Gemma 3 270M ( WebGPU )</strong> yang berjalan langsung di
-                      GPU HP maupun Laptop tanpa mengirim obrolan ke server mana pun.{' '}
-                    </>
-                  )}
-                  Simpan percakapan ke file <span className="font-mono text-xs">.json</span> /{' '}
-                  <span className="font-mono text-xs">.aichat</span> untuk dibuka dan dilanjutkan
-                  kapan saja.
+                  Powered by <strong>LaMini-Flan-T5</strong> and <strong>Flan-T5 Small</strong>{' '}
+                  running directly in your browser on phone or laptop without sending chats to any
+                  server. Save conversations to <span className="font-mono text-xs">.json</span> /{' '}
+                  <span className="font-mono text-xs">.aichat</span> files to reopen and continue
+                  anytime.
                 </p>
 
                 {renderActivationPanel(false)}
@@ -1137,7 +1224,7 @@ export default function App() {
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
                   >
                     <FileUp className="h-4 w-4 text-[#2B4ACB] dark:text-[#5C7CFA]" />
-                    <span>Buka &amp; Lanjutkan File Chat</span>
+                    <span>Open &amp; Continue Chat File</span>
                   </button>
                   {sessions.length > 0 && (
                     <button
@@ -1146,7 +1233,7 @@ export default function App() {
                       className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
                     >
                       <History className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                      <span>Riwayat Pesan ({sessions.length})</span>
+                      <span>Chat History ({sessions.length})</span>
                     </button>
                   )}
                 </div>
@@ -1154,8 +1241,8 @@ export default function App() {
                 <div className="mt-8 border-t border-slate-200/80 pt-5 dark:border-slate-800">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {isModelReady
-                      ? 'Coba mulai percakapan dengan Gemma 3 270M'
-                      : 'Contoh percakapan (aktif setelah Gemma selesai diunduh)'}
+                      ? `Try starting a conversation with ${activeEngineMeta.name}`
+                      : `Example prompts (enabled once ${activeEngineMeta.name} finishes downloading)`}
                   </p>
                   <div className="mt-2.5 grid gap-2">
                     {STARTER_PROMPTS.map((prompt, idx) => (
@@ -1180,7 +1267,7 @@ export default function App() {
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
                 const isThisStreaming = streamingMessageId === msg.id && isGenerating;
-                const timeStr = new Date(msg.timestamp).toLocaleTimeString('id-ID', {
+                const timeStr = new Date(msg.timestamp).toLocaleTimeString('en-US', {
                   hour: '2-digit',
                   minute: '2-digit',
                 });
@@ -1206,7 +1293,7 @@ export default function App() {
                       ) : (
                         <span className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>Gemma sedang menyusun jawaban...</span>
+                          <span>{activeEngineMeta.name} is thinking...</span>
                         </span>
                       )}
                     </div>
@@ -1229,7 +1316,7 @@ export default function App() {
                           <span className="font-mono">
                             {msg.durationMs < 1000
                               ? `${msg.durationMs} ms`
-                              : `${(msg.durationMs / 1000).toFixed(1)} dtk`}
+                              : `${(msg.durationMs / 1000).toFixed(1)} s`}
                           </span>
                         </>
                       )}
@@ -1245,13 +1332,13 @@ export default function App() {
                               <>
                                 <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                                 <span className="text-emerald-700 dark:text-emerald-400">
-                                  Tersalin
+                                  Copied
                                 </span>
                               </>
                             ) : (
                               <>
                                 <Copy className="h-3 w-3" />
-                                <span>Salin</span>
+                                <span>Copy</span>
                               </>
                             )}
                           </button>
@@ -1272,10 +1359,10 @@ export default function App() {
           <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#2B4ACB]/15 backdrop-blur-xs">
             <div className="rounded-2xl border-2 border-dashed border-[#2B4ACB] bg-white px-6 py-5 text-center shadow-lg dark:border-[#5C7CFA] dark:bg-[#161B22]">
               <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                Lepaskan file chat (.json, .aichat, .txt) di sini
+                Drop your chat file (.json, .aichat, .txt) here
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Riwayat dan konteks akan langsung dimuat untuk dilanjutkan
+                History and context will load immediately so you can continue chatting
               </p>
             </div>
           </div>
@@ -1301,17 +1388,17 @@ export default function App() {
               disabled={!isModelReady}
               placeholder={
                 isModelReady
-                  ? 'Ketik pesan untuk Gemma 3 270M... (Enter kirim · Shift+Enter baris baru)'
-                  : `Aktifkan ${activeEngineMeta.name} (${activeEngineMeta.approxSizeLabel}) terlebih dahulu di atas...`
+                  ? `Message ${activeEngineMeta.name}... (Enter to send · Shift+Enter for new line)`
+                  : `Activate ${activeEngineMeta.name} (${activeEngineMeta.approxSizeLabel}) above first...`
               }
-              aria-label="Pesan untuk AI Lokal"
+              aria-label="Message for Local AI"
               className="max-h-40 min-h-[44px] flex-1 resize-none rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] leading-snug text-slate-900 caret-[#2B4ACB] placeholder:text-slate-400 focus:border-[#2B4ACB] focus:bg-white focus:text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-[#0D1117] dark:text-[#F0F6FC] dark:caret-[#5C7CFA] dark:placeholder:text-slate-500 dark:focus:border-[#5C7CFA] dark:focus:bg-[#0D1117] dark:focus:text-[#F0F6FC] dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
             />
             {isGenerating ? (
               <button
                 type="button"
                 onClick={handleStopGenerating}
-                aria-label="Hentikan jawaban"
+                aria-label="Stop response"
                 className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-rose-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-rose-700"
               >
                 <Square className="h-4 w-4 fill-current" />
@@ -1321,11 +1408,11 @@ export default function App() {
               <button
                 type="submit"
                 disabled={!isModelReady || !inputText.trim()}
-                aria-label="Kirim pesan"
+                aria-label="Send message"
                 className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#2B4ACB] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
               >
                 <SendHorizontal className="h-4 w-4" />
-                <span className="hidden sm:inline">Kirim</span>
+                <span className="hidden sm:inline">Send</span>
               </button>
             )}
           </form>
@@ -1353,7 +1440,7 @@ export default function App() {
         onDisconnectAutoSave={() => {
           setAutoSaveHandle(null);
           void removeAutoSaveHandleForSession(activeSessionId);
-          showNotice('info', 'Mode Auto-Save file diputuskan.');
+          showNotice('info', 'File Auto-Save mode disconnected.');
         }}
         onSaveFormat={(format) => void handleSaveFormat(format)}
         messageCount={messages.length}

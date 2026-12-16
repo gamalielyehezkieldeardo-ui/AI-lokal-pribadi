@@ -52,17 +52,17 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
               </div>
               <div>
                 <h2 id="history-sheet-title" className="text-base font-semibold text-slate-900 dark:text-white">
-                  Riwayat Pesan Tersimpan
+                  Saved Chat History
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {sessions.length} sesi percakapan tersimpan lokal di perangkat
+                  {sessions.length} conversation {sessions.length === 1 ? 'session' : 'sessions'} stored locally on this device
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Tutup riwayat pesan"
+              aria-label="Close chat history"
               className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
             >
               <X className="h-5 w-5" />
@@ -75,10 +75,10 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
             <div className="rounded-2xl border border-dashed border-slate-200 px-4 py-10 text-center dark:border-slate-800">
               <MessageSquare className="mx-auto h-7 w-7 text-slate-400 dark:text-slate-500" />
               <p className="mt-3 text-sm font-medium text-slate-800 dark:text-slate-200">
-                Belum ada riwayat pesan
+                No chat history yet
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Setiap obrolan yang Anda mulai atau buka dari file akan muncul di sini.
+                Any conversation you start or open from a file will appear here.
               </p>
             </div>
           ) : (
@@ -86,7 +86,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
               {sessions.map((session) => {
                 const isActive = session.id === activeSessionId;
                 const lastMsg = session.messages[session.messages.length - 1];
-                const updatedLabel = new Date(session.updatedAt).toLocaleString('id-ID', {
+                const updatedLabel = new Date(session.updatedAt).toLocaleString('en-US', {
                   dateStyle: 'short',
                   timeStyle: 'short',
                 });
@@ -112,17 +112,17 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                         </span>
                         {isActive && (
                           <span className="text-xs font-semibold text-[#2B4ACB] dark:text-[#5C7CFA]">
-                            · Sedang Dibuka
+                            · Currently Open
                           </span>
                         )}
                       </div>
 
                       <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                        {lastMsg ? lastMsg.content : 'Percakapan kosong'}
+                        {lastMsg ? lastMsg.content : 'Empty conversation'}
                       </p>
 
                       <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        <span>{session.messages.length} pesan</span>
+                        <span>{session.messages.length} {session.messages.length === 1 ? 'message' : 'messages'}</span>
                         <span aria-hidden="true">·</span>
                         <span>{updatedLabel}</span>
                         {session.downloadedFiles.length > 0 && (
@@ -130,7 +130,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                             <span aria-hidden="true">·</span>
                             <span className="inline-flex items-center gap-1 font-mono text-slate-700 dark:text-slate-300">
                               <FileText className="h-3 w-3" />
-                              {session.downloadedFiles.length} file terunduh
+                              {session.downloadedFiles.length} saved {session.downloadedFiles.length === 1 ? 'file' : 'files'}
                             </span>
                           </>
                         )}
@@ -140,11 +140,11 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                     <button
                       type="button"
                       onClick={() => setPendingDelete(session)}
-                      aria-label={`Hapus riwayat ${session.filename}`}
+                      aria-label={`Delete history ${session.filename}`}
                       className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-900/50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      <span>Hapus</span>
+                      <span>Delete</span>
                     </button>
                   </div>
                 );
@@ -154,7 +154,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
         </div>
       </div>
 
-      {/* Confirmation Dialog: Konfirmasi Hapus Selamanya */}
+      {/* Confirmation Dialog: Confirm Permanent Deletion */}
       {pendingDelete && (
         <div
           className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
@@ -169,10 +169,10 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
               </div>
               <div className="min-w-0 flex-1">
                 <h3 id="confirm-delete-title" className="text-base font-bold text-slate-900 dark:text-white">
-                  Konfirmasi Hapus Selamanya
+                  Confirm Permanent Deletion
                 </h3>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  Riwayat pesan <strong className="font-mono text-slate-900 dark:text-white">{pendingDelete.filename}</strong> ({pendingDelete.messages.length} pesan) akan dihapus selamanya dan tidak bisa dikembalikan.
+                  Chat history <strong className="font-mono text-slate-900 dark:text-white">{pendingDelete.filename}</strong> ({pendingDelete.messages.length} {pendingDelete.messages.length === 1 ? 'message' : 'messages'}) will be permanently deleted and cannot be recovered.
                 </p>
               </div>
             </div>
@@ -180,7 +180,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
             {pendingDelete.downloadedFiles.length > 0 && (
               <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-[#0D1117]">
                 <p className="font-semibold text-slate-800 dark:text-slate-200">
-                  File dari chat ini yang juga ikut dihapus:
+                  Linked files from this chat that will also be deleted:
                 </p>
                 <ul className="mt-2 space-y-1.5 text-slate-600 dark:text-slate-400">
                   {pendingDelete.downloadedFiles.map((f) => (
@@ -189,7 +189,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                         {f.filename}
                       </span>
                       <span className="shrink-0 text-[11px] text-rose-700 dark:text-rose-400">
-                        {f.hasPhysicalHandle ? 'Hapus file fisik' : 'Hapus dari aplikasi'}
+                        {f.hasPhysicalHandle ? 'Delete physical file' : 'Remove from app'}
                       </span>
                     </li>
                   ))}
@@ -204,7 +204,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                 onClick={() => setPendingDelete(null)}
                 className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >
-                Batal
+                Cancel
               </button>
               <button
                 type="button"
@@ -212,7 +212,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                 onClick={() => void handleConfirmDelete()}
                 className="min-h-[44px] rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-50"
               >
-                {isDeleting ? 'Menghapus...' : 'Konfirmasi Hapus Selamanya'}
+                {isDeleting ? 'Deleting...' : 'Confirm Permanent Deletion'}
               </button>
             </div>
           </div>

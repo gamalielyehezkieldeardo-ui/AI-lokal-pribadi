@@ -31,16 +31,16 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'AI Lokal Pribadi',
-          short_name: 'AI Lokal',
+          name: 'Local Private AI',
+          short_name: 'Local AI',
           description:
-            'Asisten AI offline pribadi berbasis Gemma 3 270M (WebGPU & WASM otomatis) di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
+            'Private offline AI assistant powered by LaMini-Flan-T5 and Flan-T5 Small on phone and laptop with direct local file chat storage.',
           theme_color: '#2B4ACB',
           background_color: '#0D1117',
           display: 'standalone',
           start_url: '/',
           scope: '/',
-          lang: 'id',
+          lang: 'en',
           icons: [
             {
               src: '/pwa-192x192.png',

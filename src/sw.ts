@@ -1,7 +1,7 @@
-// Service Worker AI Lokal Pribadi — Hybrid Otomatis Gemma 3 270M (WebGPU & WASM)
-// Anti-stale cache: bersihkan cache versi lama secara otomatis dan klaim klien aktif.
+// Service Worker — Local Private AI (LaMini-Flan-T5 & Flan-T5 Small)
+// Anti-stale cache: automatically removes older cache versions and claims active clients.
 
-const CACHE_NAME = 'ai-lokal-pribadi-v12-hybrid';
+const CACHE_NAME = 'ai-lokal-pribadi-v13-t5';
 const MODEL_WEIGHT_CACHE_NAME = 'transformers-cache';
 
 declare global {
@@ -21,13 +21,6 @@ const APP_SHELL_URLS: string[] = [
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
-];
-
-const WLLAMA_RUNTIME_ASSETS: string[] = [
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/index.js',
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/wasm-from-cdn.js',
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/wasm/wllama.wasm',
-  'https://cdn.jsdelivr.net/npm/@wllama/wllama-compat@4.0.0/wasm/wllama.wasm',
 ];
 
 interface SwExtendableEvent extends Event {
@@ -57,7 +50,6 @@ const sw = self as unknown as SwScope;
 function isModelWeightRequest(url: URL): boolean {
   const pathLower = url.pathname.toLowerCase();
   return (
-    pathLower.endsWith('.gguf') ||
     pathLower.endsWith('.onnx') ||
     pathLower.endsWith('.onnx_data') ||
     url.hostname.includes('huggingface.co') ||
@@ -91,21 +83,7 @@ sw.addEventListener('install', (event) => {
               await cache.put(url, res);
             }
           } catch {
-            // Abaikan kegagalan parsial saat dev/offline
-          }
-        })
-      );
-
-      // Pre-cache aset runtime WASM agar fallback WASM tetap siap 100% offline
-      await Promise.all(
-        WLLAMA_RUNTIME_ASSETS.map(async (assetUrl) => {
-          try {
-            const res = await fetch(assetUrl, { mode: 'cors' });
-            if (res.ok) {
-              await cache.put(assetUrl, res);
-            }
-          } catch {
-            // Akan di-cache dinamis saat fetch bila gagal di install
+            // Ignore partial failures during dev/offline
           }
         })
       );
@@ -141,12 +119,12 @@ sw.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Jangan intercept Range request atau bobot model (.gguf / .onnx / .onnx_data)
+  // Do not intercept Range requests or model weight downloads (.onnx / .onnx_data)
   if (request.headers.has('range') || isModelWeightRequest(url)) {
     return;
   }
 
-  // Jangan intercept endpoint internal dev server Vite atau sitemap/robots
+  // Do not intercept internal Vite dev endpoints or sitemap/robots
   if (
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/node_modules/') ||
@@ -158,7 +136,7 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigasi halaman: Network-First dengan fallback ke index.html cache
+  // Page navigation: Network-First with fallback to cached index.html
   if (request.mode === 'navigate' && url.origin === sw.location.origin) {
     event.respondWith(
       (async () => {
@@ -173,7 +151,7 @@ sw.addEventListener('fetch', (event) => {
           const cachedIndex =
             (await cache.match('/index.html')) || (await cache.match('/'));
           if (cachedIndex) return cachedIndex;
-          return new Response('Aplikasi sedang offline dan belum tersimpan di cache.', {
+          return new Response('The app is offline and has not been cached yet.', {
             status: 503,
             headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           });
@@ -183,7 +161,7 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Aset aplikasi lokal, runtime CDN, & font: Cache-First + Network Fallback
+  // Local app assets, CDN runtime & fonts: Cache-First + Network Fallback
   if (url.origin === sw.location.origin || isRuntimeOrFontCacheable(url)) {
     event.respondWith(
       (async () => {

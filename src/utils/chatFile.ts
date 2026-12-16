@@ -55,7 +55,7 @@ export function sanitizeBaseFilename(name: string): string {
     .replace(/[^a-zA-Z0-9-_\s]/g, '')
     .replace(/\s+/g, '-')
     .toLowerCase();
-  return cleaned || 'obrolan-lokal';
+  return cleaned || 'local-chat';
 }
 
 export function serializeChatJson(
@@ -78,21 +78,21 @@ export function serializeChatJson(
 
 export function serializeChatTxt(title: string, messages: ChatMessage[]): string {
   const header = [
-    `AI LOKAL PRIBADI — ARSIP PERCAKAPAN`,
+    `LOCAL PRIVATE AI — CONVERSATION ARCHIVE`,
     `File: ${title}`,
-    `Diekspor: ${new Date().toLocaleString('id-ID')}`,
-    `Total Pesan: ${messages.length}`,
+    `Exported: ${new Date().toLocaleString('en-US')}`,
+    `Total Messages: ${messages.length}`,
     `${'='.repeat(48)}`,
     '',
   ].join('\n');
 
   const body = messages
     .map((msg) => {
-      const time = new Date(msg.timestamp).toLocaleString('id-ID', {
+      const time = new Date(msg.timestamp).toLocaleString('en-US', {
         dateStyle: 'short',
         timeStyle: 'short',
       });
-      const speaker = msg.role === 'user' ? 'Anda' : `AI Lokal (${msg.engineLabel || 'Lokal'})`;
+      const speaker = msg.role === 'user' ? 'You' : `Local AI (${msg.engineLabel || 'Local'})`;
       return `[${time}] ${speaker}:\n${msg.content}\n`;
     })
     .join('\n');
@@ -105,7 +105,7 @@ export async function pickSaveFileHandle(
   format: 'json' | 'aichat' | 'txt' = 'json'
 ): Promise<FileSystemFileHandleLike> {
   if (!window.showSaveFilePicker) {
-    throw new Error('Browser tidak mendukung File System Access API');
+    throw new Error('This browser does not support the File System Access API');
   }
   const base = sanitizeBaseFilename(suggestedName);
   const normalized = suggestedName.toLowerCase().endsWith(`.${format}`)
@@ -124,8 +124,8 @@ export async function pickSaveFileHandle(
       {
         description:
           format === 'txt'
-            ? 'Transkrip Chat Teks (.txt)'
-            : 'File Chat AI Lokal (.json, .aichat)',
+            ? 'Text Chat Transcript (.txt)'
+            : 'Local AI Chat File (.json, .aichat)',
         accept: acceptMap[format],
       },
     ],
@@ -140,7 +140,7 @@ export async function pickOpenChatFileHandle(): Promise<FileSystemFileHandleLike
     multiple: false,
     types: [
       {
-        description: 'File Chat AI Lokal (.json, .aichat, .txt)',
+        description: 'Local AI Chat File (.json, .aichat, .txt)',
         accept: {
           'application/json': ['.json', '.aichat'],
           'text/plain': ['.txt'],
@@ -215,7 +215,7 @@ export interface ParsedChatResult {
 
 export function parseImportedChatFile(filename: string, rawText: string): ParsedChatResult {
   const trimmed = rawText.trim();
-  const baseTitle = filename.replace(/\.(json|aichat|txt)$/i, '') || 'obrolan-pulihan';
+  const baseTitle = filename.replace(/\.(json|aichat|txt)$/i, '') || 'restored-chat';
 
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
@@ -249,9 +249,7 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
         if (messages.length > 0) {
           const payloadObj = Array.isArray(parsed) ? undefined : parsed;
           const parsedEngine: AiEngineId =
-            payloadObj?.engine === 'gemma-3-270m-wasm'
-              ? 'gemma-3-270m-wasm'
-              : 'gemma-3-270m-webgpu';
+            payloadObj?.engine === 'flan-t5-small' ? 'flan-t5-small' : 'lamini-flan-t5';
           return {
             title: payloadObj?.title || baseTitle,
             engine: parsedEngine,
@@ -279,21 +277,25 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
           role: currentRole,
           content,
           timestamp: new Date().toISOString(),
-          engineLabel: currentRole === 'assistant' ? 'Dipulihkan dari File' : undefined,
+          engineLabel: currentRole === 'assistant' ? 'Restored from File' : undefined,
         });
       }
     }
     buffer = [];
   };
 
-  const markerRegex = /^(?:\[[^\]]+\]\s*)?(Anda|User|Pengguna|AI Lokal(?:\s*\([^)]+\))?|AI|Assistant)\s*:\s*(.*)$/i;
+  const markerRegex =
+    /^(?:\[[^\]]+\]\s*)?(You|Anda|User|Pengguna|Local AI(?:\s*\([^)]+\))?|AI Lokal(?:\s*\([^)]+\))?|AI|Assistant)\s*:\s*(.*)$/i;
 
   for (const line of lines) {
     const match = line.match(markerRegex);
     if (match) {
       flush();
       const speaker = match[1].toLowerCase();
-      currentRole = speaker === 'anda' || speaker === 'user' || speaker === 'pengguna' ? 'user' : 'assistant';
+      currentRole =
+        speaker === 'you' || speaker === 'anda' || speaker === 'user' || speaker === 'pengguna'
+          ? 'user'
+          : 'assistant';
       if (match[2]) {
         buffer.push(match[2]);
       }
@@ -313,7 +315,7 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
   }
 
   if (messages.length === 0) {
-    throw new Error('File tidak berisi pesan percakapan yang dapat dibaca.');
+    throw new Error('This file does not contain any readable chat messages.');
   }
 
   return {

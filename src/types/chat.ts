@@ -1,6 +1,6 @@
-export type AiEngineId = 'gemma-3-270m-webgpu' | 'gemma-3-270m-wasm';
+export type AiEngineId = 'lamini-flan-t5' | 'flan-t5-small';
 
-export type GemmaModelStatus =
+export type ModelStatus =
   | 'checking'
   | 'idle'
   | 'downloading'
@@ -8,14 +8,8 @@ export type GemmaModelStatus =
   | 'ready'
   | 'error';
 
-export interface WebGPUCapabilityInfo {
-  checked: boolean;
-  supported: boolean;
-  fp16Supported: boolean;
-}
-
-export interface GemmaRuntimeState {
-  status: GemmaModelStatus;
+export interface ModelRuntimeState {
+  status: ModelStatus;
   progress: number; // 0..100
   loadedBytes: number;
   totalBytes: number;
@@ -69,34 +63,36 @@ export interface EngineMetadata {
   approxBytes: number;
   sizeLabel: string;
   modelRef: string;
+  cacheSlug: string;
   description: string;
 }
 
-export const GEMMA_WEBGPU_MODEL_ID = 'onnx-community/gemma-3-270m-it-ONNX';
-export const GEMMA_WASM_MODEL_URL =
-  'https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q4_K_M.gguf';
+export const LAMINI_FLAN_T5_MODEL_ID = 'Xenova/LaMini-Flan-T5-248M';
+export const FLAN_T5_SMALL_MODEL_ID = 'Xenova/flan-t5-small';
 
 export const AI_ENGINES: Record<AiEngineId, EngineMetadata> = {
-  'gemma-3-270m-webgpu': {
-    id: 'gemma-3-270m-webgpu',
-    name: 'Gemma 3 270M (WebGPU)',
-    shortName: 'Gemma 3 270M (WebGPU)',
-    approxSizeLabel: '~280 MB',
-    approxBytes: 280 * 1024 * 1024,
-    sizeLabel: '~280 MB · WebGPU GPU · Bahasa Indonesia',
-    modelRef: GEMMA_WEBGPU_MODEL_ID,
+  'lamini-flan-t5': {
+    id: 'lamini-flan-t5',
+    name: 'LaMini-Flan-T5',
+    shortName: 'LaMini-Flan-T5',
+    approxSizeLabel: '~260 MB',
+    approxBytes: 262 * 1024 * 1024,
+    sizeLabel: '~260 MB · Local ONNX · Balanced Quality',
+    modelRef: LAMINI_FLAN_T5_MODEL_ID,
+    cacheSlug: 'LaMini-Flan-T5-248M',
     description:
-      'Model Gemma 3 270M terkuantisasi (q4f16/q4) yang aktif otomatis menggunakan akselerasi WebGPU pada perangkat yang mendukung.',
+      'Instruction-tuned LaMini-Flan-T5 (248M, q8 quantized) running completely offline in your browser with stronger reasoning and helpful responses.',
   },
-  'gemma-3-270m-wasm': {
-    id: 'gemma-3-270m-wasm',
-    name: 'Gemma 3 270M (WASM)',
-    shortName: 'Gemma 3 270M (WASM)',
-    approxSizeLabel: '~250 MB',
-    approxBytes: 250 * 1024 * 1024,
-    sizeLabel: '~250 MB · CPU WASM · Bahasa Indonesia',
-    modelRef: GEMMA_WASM_MODEL_URL,
+  'flan-t5-small': {
+    id: 'flan-t5-small',
+    name: 'Flan-T5 Small',
+    shortName: 'Flan-T5 Small',
+    approxSizeLabel: '~91 MB',
+    approxBytes: 91 * 1024 * 1024,
+    sizeLabel: '~91 MB · Local ONNX · Ultra Lightweight',
+    modelRef: FLAN_T5_SMALL_MODEL_ID,
+    cacheSlug: 'flan-t5-small',
     description:
-      'Model Gemma 3 270M (Q4_K_M) yang aktif otomatis via WebAssembly CPU saat perangkat belum mendukung WebGPU.',
+      'Compact Flan-T5 Small (80M, q8 quantized) designed for fast downloads, low memory usage, and quick local replies on mobile and laptop.',
   },
 };

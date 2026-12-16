@@ -46,14 +46,14 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
   return (
     <div className="my-2 overflow-hidden rounded-xl border border-slate-200 bg-slate-900 text-slate-100 dark:border-slate-700">
       <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-xs text-slate-400">
-        <span className="font-mono">{lang || 'kode'}</span>
+        <span className="font-mono">{lang || 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
           className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
         >
           {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-          <span>{copied ? 'Tersalin' : 'Salin'}</span>
+          <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
       <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed">

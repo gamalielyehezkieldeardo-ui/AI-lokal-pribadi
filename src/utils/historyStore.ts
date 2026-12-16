@@ -18,7 +18,7 @@ interface HandleRecord {
 function openHistoryDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB tidak tersedia'));
+      reject(new Error('IndexedDB is not available'));
       return;
     }
     const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -33,7 +33,7 @@ function openHistoryDb(): Promise<IDBDatabase> {
       }
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Gagal membuka IndexedDB'));
+    req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
   });
 }
 
