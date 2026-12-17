@@ -20,7 +20,7 @@ import type {
   WorkerProgressInfo,
 } from '../workers/localAiWorker';
 
-const QWEN3_CACHED_FLAG_KEY = 'local_ai_qwen3_06b_wasm_cached_v1';
+const QWEN3_CACHED_FLAG_KEY = 'local_ai_qwen3_06b_wasm_q8_cached_v1';
 const MAX_TOKENS_THINKING_ON = 2048;
 const MAX_TOKENS_THINKING_OFF = 1024;
 
@@ -122,11 +122,16 @@ export async function isModelCachedOffline(): Promise<boolean> {
       const cacheKey = env.cacheKey || 'transformers-cache';
       const cache = await caches.open(cacheKey);
       const keys = await cache.keys();
+      // Remove any previously cached Qwen3-0.6B-ONNX-OPT entries that fail WASM GatherBlockQuantized
+      for (const req of keys) {
+        if (req.url.includes('Qwen3-0.6B-ONNX-OPT')) {
+          void cache.delete(req);
+        }
+      }
       const hasOnnx = keys.some(
         (req) =>
           req.url.includes(meta.cacheSlug) &&
-          req.url.includes('model_q4') &&
-          (req.url.includes('.onnx_data') || req.url.includes('.onnx'))
+          req.url.includes('model_quantized.onnx')
       );
       setCachedFlag(hasOnnx);
       return hasOnnx;
@@ -324,7 +329,7 @@ export async function loadQwenModel(
             workerInstance = null;
             fallbackGeneratorInstance = await pipeline('text-generation', QWEN3_WASM_MODEL_ID, {
               device: 'wasm',
-              dtype: 'q4',
+              dtype: 'q8',
               progress_callback: (info) =>
                 handleProgressEvent(
                   {
@@ -353,7 +358,7 @@ export async function loadQwenModel(
       } else {
         fallbackGeneratorInstance = await pipeline('text-generation', QWEN3_WASM_MODEL_ID, {
           device: 'wasm',
-          dtype: 'q4',
+          dtype: 'q8',
           progress_callback: (info) =>
             handleProgressEvent(
               {

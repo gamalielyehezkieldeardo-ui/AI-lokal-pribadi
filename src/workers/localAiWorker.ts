@@ -99,7 +99,7 @@ async function ensureModelLoaded(
 
   loadPromise = pipeline('text-generation', modelId, {
     device: 'wasm',
-    dtype: 'q4',
+    dtype: 'q8',
     progress_callback: (info) => {
       const payload: WorkerProgressInfo = {
         status: String(info.status ?? ''),

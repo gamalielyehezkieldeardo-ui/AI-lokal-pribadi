@@ -216,7 +216,7 @@ const STRINGS: Record<DeviceLanguage, AppStrings> = {
     metaDescription:
       'Asisten AI offline pribadi berbasis Qwen 3 0.6B (WASM) dengan fitur Thinking Mode, berjalan lokal di HP dan Laptop dengan penyimpanan chat langsung ke file perangkat.',
     engineDescription:
-      'Model Qwen 3 0.6B terkuantisasi (q4, ~393 MB) berjalan penuh di CPU browser melalui WebAssembly (WASM) dengan dukungan Thinking Mode tanpa mengirim obrolan ke server mana pun.',
+      'Model Qwen 3 0.6B terkuantisasi (q8, ~600 MB) berjalan penuh di CPU browser melalui WebAssembly (WASM) dengan dukungan Thinking Mode tanpa mengirim obrolan ke server mana pun.',
     starterPrompts: [
       'Jelaskan secara singkat cara kerja fotosintesis dengan bahasa yang mudah dipahami.',
       'Berikan 5 ide menu sarapan sehat yang praktis dan hemat biaya.',
@@ -439,7 +439,7 @@ const STRINGS: Record<DeviceLanguage, AppStrings> = {
     metaDescription:
       'Private offline AI assistant powered by Qwen 3 0.6B (WASM) with Thinking Mode on phone and laptop with direct local file chat storage (.json, .aichat, .txt) and PWA.',
     engineDescription:
-      'Quantized Qwen 3 0.6B (q4, ~393 MB) runs directly in your browser CPU via WebAssembly (WASM) with Thinking Mode support without sending chats to any server.',
+      'Quantized Qwen 3 0.6B (q8, ~600 MB) runs directly in your browser CPU via WebAssembly (WASM) with Thinking Mode support without sending chats to any server.',
     starterPrompts: [
       'Explain briefly how photosynthesis works in simple terms.',
       'Suggest 5 healthy, quick, and budget-friendly breakfast ideas.',

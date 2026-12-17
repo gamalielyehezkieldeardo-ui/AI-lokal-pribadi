@@ -66,16 +66,16 @@ export interface EngineMetadata {
   cacheSlug: string;
 }
 
-export const QWEN3_WASM_MODEL_ID = 'onnx-community/Qwen3-0.6B-ONNX-OPT';
+export const QWEN3_WASM_MODEL_ID = 'onnx-community/Qwen3-0.6B-ONNX';
 
 export const AI_ENGINES: Record<AiEngineId, EngineMetadata> = {
   'qwen-3-0.6b-wasm': {
     id: 'qwen-3-0.6b-wasm',
     name: 'Qwen 3 0.6B (WASM)',
     shortName: 'Qwen 3 0.6B',
-    approxSizeLabel: '~393 MB',
-    approxBytes: 393 * 1024 * 1024,
+    approxSizeLabel: '~600 MB',
+    approxBytes: 600 * 1024 * 1024,
     modelRef: QWEN3_WASM_MODEL_ID,
-    cacheSlug: 'Qwen3-0.6B-ONNX-OPT',
+    cacheSlug: 'onnx-community/Qwen3-0.6B-ONNX/',
   },
 };
