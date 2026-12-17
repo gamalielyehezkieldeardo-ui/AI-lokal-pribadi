@@ -1,8 +1,11 @@
-import { Check, Copy } from 'lucide-react';
+import { Brain, Check, ChevronDown, ChevronRight, Copy, Loader2 } from 'lucide-react';
 import React, { useState } from 'react';
 
 interface MessageContentProps {
   content: string;
+  copyLabel?: string;
+  copiedLabel?: string;
+  codeFallbackLabel?: string;
 }
 
 function renderInlineFormatting(text: string): React.ReactNode[] {
@@ -30,7 +33,13 @@ function renderInlineFormatting(text: string): React.ReactNode[] {
   });
 }
 
-const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) => {
+const CodeBlock: React.FC<{
+  code: string;
+  lang?: string;
+  copyLabel: string;
+  copiedLabel: string;
+  codeFallbackLabel: string;
+}> = ({ code, lang, copyLabel, copiedLabel, codeFallbackLabel }) => {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -46,14 +55,14 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
   return (
     <div className="my-2 overflow-hidden rounded-xl border border-slate-200 bg-slate-900 text-slate-100 dark:border-slate-700">
       <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-xs text-slate-400">
-        <span className="font-mono">{lang || 'code'}</span>
+        <span className="font-mono">{lang || codeFallbackLabel}</span>
         <button
           type="button"
           onClick={handleCopy}
           className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
         >
           {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
+          <span>{copied ? copiedLabel : copyLabel}</span>
         </button>
       </div>
       <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed">
@@ -63,7 +72,68 @@ const CodeBlock: React.FC<{ code: string; lang?: string }> = ({ code, lang }) =>
   );
 };
 
-export const MessageContent: React.FC<MessageContentProps> = ({ content }) => {
+interface ThinkingSectionProps {
+  thinkingContent: string;
+  isThinkingPhase: boolean;
+  thinkingInProgressLabel: string;
+  thinkingDoneLabel: string;
+  showLabel: string;
+  hideLabel: string;
+}
+
+export const ThinkingSection: React.FC<ThinkingSectionProps> = ({
+  thinkingContent,
+  isThinkingPhase,
+  thinkingInProgressLabel,
+  thinkingDoneLabel,
+  showLabel,
+  hideLabel,
+}) => {
+  const [expanded, setExpanded] = useState(isThinkingPhase);
+
+  const isOpen = isThinkingPhase || expanded;
+
+  return (
+    <div className="mb-2.5 rounded-xl border border-slate-200/90 bg-slate-50/80 dark:border-slate-700/80 dark:bg-[#0D1117]/70">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={isOpen}
+        aria-label={isOpen ? hideLabel : showLabel}
+        className="flex w-full min-h-[38px] items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          {isThinkingPhase ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#2B4ACB] dark:text-[#5C7CFA]" />
+          ) : (
+            <Brain className="h-3.5 w-3.5 shrink-0 text-[#2B4ACB] dark:text-[#5C7CFA]" />
+          )}
+          <span className="truncate">
+            {isThinkingPhase ? thinkingInProgressLabel : thinkingDoneLabel}
+          </span>
+        </span>
+        {isOpen ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        )}
+      </button>
+
+      {isOpen && thinkingContent && (
+        <div className="border-t border-slate-200/80 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-600 dark:border-slate-800 dark:text-slate-400">
+          {thinkingContent}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const MessageContent: React.FC<MessageContentProps> = ({
+  content,
+  copyLabel = 'Copy',
+  copiedLabel = 'Copied',
+  codeFallbackLabel = 'code',
+}) => {
   const blocks = content.split(/(```[\s\S]*?```)/g);
 
   return (
@@ -74,7 +144,16 @@ export const MessageContent: React.FC<MessageContentProps> = ({ content }) => {
           const firstNewline = inner.indexOf('\n');
           const lang = firstNewline !== -1 ? inner.slice(0, firstNewline).trim() : '';
           const code = firstNewline !== -1 ? inner.slice(firstNewline + 1) : inner;
-          return <CodeBlock key={blockIdx} code={code.trimEnd()} lang={lang} />;
+          return (
+            <CodeBlock
+              key={blockIdx}
+              code={code.trimEnd()}
+              lang={lang}
+              copyLabel={copyLabel}
+              copiedLabel={copiedLabel}
+              codeFallbackLabel={codeFallbackLabel}
+            />
+          );
         }
 
         const lines = block.split('\n');

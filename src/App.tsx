@@ -1,8 +1,8 @@
 import {
   AlertTriangle,
+  Brain,
   Check,
   Copy,
-  Cpu,
   Download,
   FileUp,
   FolderOpen,
@@ -20,16 +20,21 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { HistorySheet } from './components/HistorySheet';
-import { MessageContent } from './components/MessageContent';
+import { MessageContent, ThinkingSection } from './components/MessageContent';
 import { PWAInstallButton } from './components/PWAInstallModal';
 import { SaveChatSheet } from './components/SaveChatSheet';
 import { useOnlineStatus, usePWAInstall, useServiceWorkerOfflineReady } from './hooks/usePWAInstall';
 import {
+  detectDeviceLanguage,
+  getAppStrings,
+  type DeviceLanguage,
+} from './i18n/translations';
+import {
   getDeviceMemoryInfo,
   isModelCachedOffline,
   isModelLoaded,
-  loadT5Model,
-  streamT5Reply,
+  loadQwenModel,
+  streamQwenReply,
 } from './services/localAiEngine';
 import {
   AI_ENGINES,
@@ -64,15 +69,8 @@ import {
 
 const DRAFT_STORAGE_KEY = 'ai_lokal_active_draft_v2';
 const THEME_STORAGE_KEY = 'ai_lokal_theme_v1';
-const ENGINE_STORAGE_KEY = 'local_ai_selected_engine_v1';
-
-const ENGINE_ORDER: AiEngineId[] = ['lamini-flan-t5', 'flan-t5-small'];
-
-const STARTER_PROMPTS = [
-  'Explain briefly how to protect your eyes when working in front of a screen.',
-  'Suggest 5 healthy, quick, and budget-friendly breakfast ideas.',
-  'Help draft a polite email to reschedule tomorrow morning’s meeting.',
-];
+const THINKING_MODE_STORAGE_KEY = 'local_ai_thinking_mode_v1';
+const ACTIVE_ENGINE: AiEngineId = 'qwen-3-0.6b-wasm';
 
 interface NoticeBanner {
   id: number;
@@ -84,19 +82,10 @@ function createSessionId(): string {
   return `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function getInitialEngine(): AiEngineId {
-  try {
-    const saved = localStorage.getItem(ENGINE_STORAGE_KEY);
-    if (saved === 'flan-t5-small' || saved === 'lamini-flan-t5') {
-      return saved;
-    }
-  } catch {
-    // Ignore storage error
-  }
-  return 'lamini-flan-t5';
-}
-
 export default function App() {
+  const [deviceLang, setDeviceLang] = useState<DeviceLanguage>(detectDeviceLanguage);
+  const strings = getAppStrings(deviceLang);
+
   const isOnline = useOnlineStatus();
   const swReady = useServiceWorkerOfflineReady();
   const pwa = usePWAInstall();
@@ -111,6 +100,17 @@ export default function App() {
     } catch {
       return false;
     }
+  });
+
+  const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(THINKING_MODE_STORAGE_KEY);
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // Ignore storage error
+    }
+    return true;
   });
 
   const [activeSessionId, setActiveSessionId] = useState<string>(() => {
@@ -136,16 +136,21 @@ export default function App() {
   });
 
   const [activeFilename, setActiveFilename] = useState<string>(() => {
+    const initialStrings = getAppStrings();
     try {
       const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
-      if (!raw) return 'new-chat.json';
+      if (!raw) return initialStrings.fileUtils.defaultNewFilename;
       const parsed = JSON.parse(raw) as { filename?: string };
-      if (!parsed.filename || parsed.filename === 'obrolan-baru.json') {
-        return 'new-chat.json';
+      if (
+        !parsed.filename ||
+        parsed.filename === 'obrolan-baru.json' ||
+        parsed.filename === 'new-chat.json'
+      ) {
+        return initialStrings.fileUtils.defaultNewFilename;
       }
       return parsed.filename;
     } catch {
-      return 'new-chat.json';
+      return initialStrings.fileUtils.defaultNewFilename;
     }
   });
 
@@ -161,20 +166,19 @@ export default function App() {
   });
 
   const [createdAt, setCreatedAt] = useState<string>(() => new Date().toISOString());
-  const [activeEngine, setActiveEngine] = useState<AiEngineId>(getInitialEngine);
 
   const [modelState, setModelState] = useState<ModelRuntimeState>(() => {
-    const initialId = getInitialEngine();
-    const loaded = isModelLoaded(initialId);
-    const meta = AI_ENGINES[initialId];
+    const loaded = isModelLoaded();
+    const meta = AI_ENGINES[ACTIVE_ENGINE];
+    const initialStrings = getAppStrings();
     return {
       status: loaded ? 'ready' : 'checking',
       progress: loaded ? 100 : 0,
       loadedBytes: loaded ? meta.approxBytes : 0,
       totalBytes: loaded ? meta.approxBytes : 0,
       statusText: loaded
-        ? `${meta.name} Ready Offline`
-        : 'Checking browser model cache...',
+        ? initialStrings.activation.readyOffline
+        : initialStrings.activation.checkingCache,
       cachedOffline: loaded,
     };
   });
@@ -183,6 +187,7 @@ export default function App() {
   const [inputText, setInputText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [streamingIsThinking, setStreamingIsThinking] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
@@ -198,6 +203,34 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Follow device/browser language automatically
+  useEffect(() => {
+    const handleLanguageChange = () => {
+      setDeviceLang(detectDeviceLanguage());
+    };
+    window.addEventListener('languagechange', handleLanguageChange);
+    return () => window.removeEventListener('languagechange', handleLanguageChange);
+  }, []);
+
+  // Sync <html lang>, <title>, and <meta name="description"> with device language
+  useEffect(() => {
+    document.documentElement.lang = deviceLang;
+    document.title = strings.pageTitle;
+    const descMeta = document.querySelector('meta[name="description"]');
+    if (descMeta) {
+      descMeta.setAttribute('content', strings.metaDescription);
+    }
+  }, [deviceLang, strings]);
+
+  // Persist Thinking Mode preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(THINKING_MODE_STORAGE_KEY, thinkingEnabled ? '1' : '0');
+    } catch {
+      // Ignore storage error
+    }
+  }, [thinkingEnabled]);
+
   const showNotice = useCallback((tone: NoticeBanner['tone'], text: string) => {
     const id = Date.now();
     setNotice({ id, tone, text });
@@ -211,52 +244,38 @@ export default function App() {
     setSessions(list);
   }, []);
 
-  // Persist selected model ID
-  useEffect(() => {
-    try {
-      localStorage.setItem(ENGINE_STORAGE_KEY, activeEngine);
-    } catch {
-      // Ignore storage error
-    }
-  }, [activeEngine]);
-
-  // Check cache & auto-load selected T5 model if already cached offline
+  // Check browser cache & auto-load Qwen 3 0.6B (WASM) if already cached offline
   useEffect(() => {
     let cancelled = false;
-    const engineMeta = AI_ENGINES[activeEngine];
+    const meta = AI_ENGINES[ACTIVE_ENGINE];
+    const currentStrings = getAppStrings();
 
-    const initEngineAndCacheCheck = async () => {
-      if (isModelLoaded(activeEngine)) {
+    const initModelCheck = async () => {
+      if (isModelLoaded()) {
         setModelState({
           status: 'ready',
           progress: 100,
-          loadedBytes: engineMeta.approxBytes,
-          totalBytes: engineMeta.approxBytes,
-          statusText: `${engineMeta.name} Ready Offline`,
+          loadedBytes: meta.approxBytes,
+          totalBytes: meta.approxBytes,
+          statusText: currentStrings.activation.readyOffline,
           cachedOffline: true,
         });
         return;
       }
 
-      setModelState({
-        status: 'checking',
-        progress: 0,
-        loadedBytes: 0,
-        totalBytes: 0,
-        statusText: `Checking ${engineMeta.name} cache...`,
-        cachedOffline: false,
-      });
-
-      const cached = await isModelCachedOffline(activeEngine);
+      const cached = await isModelCachedOffline();
       if (cancelled) return;
 
       if (cached) {
         try {
-          await loadT5Model(activeEngine, (next) => {
-            if (!cancelled) setModelState(next);
-          });
+          await loadQwenModel(
+            (next) => {
+              if (!cancelled) setModelState(next);
+            },
+            currentStrings
+          );
         } catch {
-          // Error state is already handled via loadT5Model callback
+          // Error state already set inside loadQwenModel
         }
       } else {
         setModelState({
@@ -264,26 +283,17 @@ export default function App() {
           progress: 0,
           loadedBytes: 0,
           totalBytes: 0,
-          statusText: `Ready to download (${engineMeta.approxSizeLabel})`,
+          statusText: currentStrings.activation.readyToDownload(meta.approxSizeLabel),
           cachedOffline: false,
         });
       }
     };
 
-    void initEngineAndCacheCheck();
+    void initModelCheck();
     return () => {
       cancelled = true;
     };
-  }, [activeEngine]);
-
-  const handleSelectEngine = (nextEngine: AiEngineId) => {
-    if (nextEngine === activeEngine || isGenerating) return;
-    if (modelState.status === 'downloading' || modelState.status === 'loading') {
-      showNotice('info', 'Please wait until the current model finishes loading.');
-      return;
-    }
-    setActiveEngine(nextEngine);
-  };
+  }, []);
 
   const handleActivateModel = async () => {
     if (
@@ -295,17 +305,10 @@ export default function App() {
     }
 
     try {
-      const loadedId = await loadT5Model(activeEngine, (next) => setModelState(next));
-      const meta = AI_ENGINES[loadedId];
-      showNotice(
-        'success',
-        `${meta.name} is active and cached in your browser. Future visits will automatically load offline.`
-      );
+      await loadQwenModel((next) => setModelState(next), strings);
+      showNotice('success', strings.activation.activatedNotice);
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : `Failed to activate ${AI_ENGINES[activeEngine].name}.`;
+      const msg = err instanceof Error ? err.message : strings.activation.activateFailed;
       showNotice('error', msg);
     }
   };
@@ -351,25 +354,24 @@ export default function App() {
       sessionId: string,
       filename: string,
       msgs: ChatMessage[],
-      engine: AiEngineId,
       created: string,
       files: DownloadedFileRecord[]
     ) => {
       if (msgs.length === 0 && files.length === 0) return;
       const record: ChatSessionRecord = {
         id: sessionId,
-        title: sanitizeBaseFilename(filename),
+        title: sanitizeBaseFilename(filename, strings),
         filename,
         createdAt: created,
         updatedAt: new Date().toISOString(),
-        engine,
+        engine: ACTIVE_ENGINE,
         messages: msgs,
         downloadedFiles: files,
       };
       await saveChatSession(record);
       await refreshSessions();
     },
-    [refreshSessions]
+    [refreshSessions, strings]
   );
 
   useEffect(() => {
@@ -379,7 +381,6 @@ export default function App() {
         activeSessionId,
         activeFilename,
         messages,
-        activeEngine,
         createdAt,
         downloadedFiles
       );
@@ -389,7 +390,6 @@ export default function App() {
     activeSessionId,
     activeFilename,
     messages,
-    activeEngine,
     createdAt,
     downloadedFiles,
     upsertSessionToHistory,
@@ -414,16 +414,15 @@ export default function App() {
       handle: FileSystemFileHandleLike | null,
       msgs: ChatMessage[],
       filename: string,
-      engine: AiEngineId,
       created: string
     ) => {
       if (!handle) return;
       try {
-        const json = serializeChatJson(filename, msgs, engine, created);
+        const json = serializeChatJson(filename, msgs, ACTIVE_ENGINE, created, strings);
         const ok = await writeContentToFileHandle(handle, json);
         if (ok) {
           setLastSavedAt(
-            new Date().toLocaleTimeString('en-US', {
+            new Date().toLocaleTimeString(strings.locale, {
               hour: '2-digit',
               minute: '2-digit',
               second: '2-digit',
@@ -431,13 +430,10 @@ export default function App() {
           );
         }
       } catch {
-        showNotice(
-          'error',
-          'Auto-Save failed to write to the file. Use the Save button to download a backup.'
-        );
+        showNotice('error', strings.notices.autoSaveFailed);
       }
     },
-    [showNotice]
+    [showNotice, strings]
   );
 
   // Load imported chat file content into a session + AI context
@@ -445,10 +441,9 @@ export default function App() {
     async (file: File, handle?: FileSystemFileHandleLike) => {
       try {
         const text = await file.text();
-        const parsed = parseImportedChatFile(file.name, text);
+        const parsed = parseImportedChatFile(file.name, text, strings);
         const nextSessionId = createSessionId();
         const nextCreatedAt = parsed.createdAt || new Date().toISOString();
-        const nextEngine: AiEngineId = parsed.engine || activeEngine;
 
         const fileEntry: DownloadedFileRecord[] = handle
           ? [
@@ -476,7 +471,10 @@ export default function App() {
           setAutoSaveHandle(handle);
           await saveFileHandleForSession(nextSessionId, 'autosave', file.name, handle);
           setLastSavedAt(
-            new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+            new Date().toLocaleTimeString(strings.locale, {
+              hour: '2-digit',
+              minute: '2-digit',
+            })
           );
         } else {
           setAutoSaveHandle(null);
@@ -487,21 +485,17 @@ export default function App() {
           nextSessionId,
           file.name,
           parsed.messages,
-          nextEngine,
           nextCreatedAt,
           fileEntry
         );
 
-        showNotice(
-          'success',
-          `Restored ${parsed.messages.length} messages from "${file.name}". Ready to continue offline.`
-        );
+        showNotice('success', strings.notices.restoredFile(parsed.messages.length, file.name));
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unrecognized file format.';
+        const msg = err instanceof Error ? err.message : strings.notices.unrecognizedFile;
         showNotice('error', msg);
       }
     },
-    [activeEngine, showNotice, upsertSessionToHistory]
+    [showNotice, strings, upsertSessionToHistory]
   );
 
   // PWA File Handlers API (window.launchQueue)
@@ -514,15 +508,15 @@ export default function App() {
         const file = await handle.getFile();
         await loadFileIntoSession(file, handle);
       } catch {
-        showNotice('error', 'Unable to open file from PWA launcher.');
+        showNotice('error', strings.notices.pwaLauncherError);
       }
     });
-  }, [loadFileIntoSession, showNotice]);
+  }, [loadFileIntoSession, showNotice, strings.notices.pwaLauncherError]);
 
   const handleOpenFileClick = async () => {
     if (supportsOpenFilePicker()) {
       try {
-        const handle = await pickOpenChatFileHandle();
+        const handle = await pickOpenChatFileHandle(strings);
         if (!handle) return;
         const file = await handle.getFile();
         await loadFileIntoSession(file, handle);
@@ -557,18 +551,18 @@ export default function App() {
     setAutoSaveHandle(null);
     setLastSavedAt(null);
     setDownloadedFiles([]);
-    setActiveFilename('new-chat.json');
+    setActiveFilename(strings.fileUtils.defaultNewFilename);
     setCreatedAt(new Date().toISOString());
     try {
       localStorage.removeItem(DRAFT_STORAGE_KEY);
     } catch {
       // Ignore
     }
-  }, []);
+  }, [strings.fileUtils.defaultNewFilename]);
 
   const handleNewChat = () => {
     resetActiveWorkspace();
-    showNotice('info', 'Started a new conversation.');
+    showNotice('info', strings.notices.newSession);
   };
 
   const registerSavedFile = useCallback(
@@ -601,49 +595,46 @@ export default function App() {
 
   const handleBindAutoSave = async () => {
     try {
-      const handle = await pickSaveFileHandle(activeFilename, 'json');
+      const handle = await pickSaveFileHandle(activeFilename, 'json', strings);
       setAutoSaveHandle(handle);
       setActiveFilename(handle.name);
-      await syncAutoSaveFile(handle, messages, handle.name, activeEngine, createdAt);
+      await syncAutoSaveFile(handle, messages, handle.name, createdAt);
       await registerSavedFile(handle.name, 'json', true, handle, 'autosave');
       setSaveSheetOpen(false);
-      showNotice('success', `Real-time Auto-Save linked to "${handle.name}".`);
+      showNotice('success', strings.notices.autoSaveLinked(handle.name));
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      showNotice(
-        'error',
-        'Direct Auto-Save is restricted in this browser context. Use the Save .JSON/.AICHAT/.TXT buttons instead.'
-      );
+      showNotice('error', strings.notices.autoSaveRestricted);
     }
   };
 
   const handleSaveFormat = async (format: 'json' | 'aichat' | 'txt') => {
-    const base = sanitizeBaseFilename(activeFilename);
+    const base = sanitizeBaseFilename(activeFilename, strings);
     const defaultFilename = `${base}.${format}`;
     const content =
       format === 'txt'
-        ? serializeChatTxt(defaultFilename, messages)
-        : serializeChatJson(defaultFilename, messages, activeEngine, createdAt);
+        ? serializeChatTxt(defaultFilename, messages, strings)
+        : serializeChatJson(defaultFilename, messages, ACTIVE_ENGINE, createdAt, strings);
     const mimeType = format === 'txt' ? 'text/plain' : 'application/json';
 
     if (supportsFileSystemAccess()) {
       try {
-        const handle = await pickSaveFileHandle(defaultFilename, format);
+        const handle = await pickSaveFileHandle(defaultFilename, format, strings);
         const ok = await writeContentToFileHandle(handle, content);
         if (ok) {
           if (format !== 'txt') {
             setActiveFilename(handle.name);
           }
           setLastSavedAt(
-            new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+            new Date().toLocaleTimeString(strings.locale, {
+              hour: '2-digit',
+              minute: '2-digit',
+            })
           );
           await saveOpfsFileCopy(activeSessionId, handle.name, content);
           await registerSavedFile(handle.name, format, true, handle, 'downloaded');
           setSaveSheetOpen(false);
-          showNotice(
-            'success',
-            `Saved "${handle.name}" directly to your device and linked it to this history.`
-          );
+          showNotice('success', strings.notices.fileSavedDirect(handle.name));
           return;
         }
       } catch (err) {
@@ -656,12 +647,15 @@ export default function App() {
       setActiveFilename(defaultFilename);
     }
     setLastSavedAt(
-      new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+      new Date().toLocaleTimeString(strings.locale, {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
     );
     await saveOpfsFileCopy(activeSessionId, defaultFilename, content);
     await registerSavedFile(defaultFilename, format, false);
     setSaveSheetOpen(false);
-    showNotice('success', `Downloaded "${defaultFilename}".`);
+    showNotice('success', strings.notices.fileDownloaded(defaultFilename));
   };
 
   const handleSelectHistorySession = async (session: ChatSessionRecord) => {
@@ -674,14 +668,14 @@ export default function App() {
     const restoredHandle = await getAutoSaveHandleForSession(session.id);
     setAutoSaveHandle(restoredHandle);
     setLastSavedAt(
-      new Date(session.updatedAt).toLocaleTimeString('en-US', {
+      new Date(session.updatedAt).toLocaleTimeString(strings.locale, {
         hour: '2-digit',
         minute: '2-digit',
       })
     );
     showNotice(
       'info',
-      `Opened history "${session.filename}" (${session.messages.length} ${session.messages.length === 1 ? 'message' : 'messages'}).`
+      strings.notices.openedHistory(session.filename, session.messages.length)
     );
   };
 
@@ -696,15 +690,21 @@ export default function App() {
     if (result.deletedPhysicalFiles.length > 0) {
       showNotice(
         'success',
-        `History "${session.filename}" and physical files (${result.deletedPhysicalFiles.join(', ')}) were permanently deleted.`
+        strings.notices.deletedWithPhysical(
+          session.filename,
+          result.deletedPhysicalFiles.join(', ')
+        )
       );
     } else if (result.browserDownloadNotes.length > 0) {
       showNotice(
         'info',
-        `History "${session.filename}" and in-app file copies (${result.browserDownloadNotes.join(', ')}) were permanently deleted. If copies remain in your browser Downloads folder, remove them manually in your File Manager.`
+        strings.notices.deletedWithBrowserNote(
+          session.filename,
+          result.browserDownloadNotes.join(', ')
+        )
       );
     } else {
-      showNotice('success', `History "${session.filename}" was permanently deleted.`);
+      showNotice('success', strings.notices.deletedHistoryOnly(session.filename));
     }
   };
 
@@ -716,13 +716,10 @@ export default function App() {
     const content = (overrideText ?? inputText).trim();
     if (!content || isGenerating) return;
 
-    const activeMeta = AI_ENGINES[activeEngine];
+    const activeMeta = AI_ENGINES[ACTIVE_ENGINE];
 
     if (modelState.status !== 'ready') {
-      showNotice(
-        'info',
-        `Please click "Download & Activate ${activeMeta.name} (${activeMeta.approxSizeLabel})" before starting a chat.`
-      );
+      showNotice('info', strings.activation.activateFirstNotice(activeMeta.approxSizeLabel));
       return;
     }
 
@@ -749,10 +746,15 @@ export default function App() {
     }
     setIsGenerating(true);
     setStreamingMessageId(assistantId);
+    setStreamingIsThinking(thinkingEnabled);
 
     let currentFilename = activeFilename;
-    if (priorMessages.length === 0 && activeFilename === 'new-chat.json' && !autoSaveHandle) {
-      const slug = sanitizeBaseFilename(content.split(/\s+/).slice(0, 4).join('-'));
+    if (
+      priorMessages.length === 0 &&
+      (activeFilename === 'new-chat.json' || activeFilename === 'obrolan-baru.json') &&
+      !autoSaveHandle
+    ) {
+      const slug = sanitizeBaseFilename(content.split(/\s+/).slice(0, 4).join('-'), strings);
       currentFilename = `${slug}.json`;
       setActiveFilename(currentFilename);
     }
@@ -760,19 +762,32 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    let latestStreamedText = '';
+    let latestStreamedAnswer = '';
+    let latestStreamedThinking = '';
     const startedAt = performance.now();
 
     try {
-      const reply = await streamT5Reply({
-        engineId: activeEngine,
+      const reply = await streamQwenReply({
         prompt: content,
         history: priorMessages,
+        enableThinking: thinkingEnabled,
+        language: deviceLang,
+        strings,
         abortSignal: controller.signal,
-        onToken: (partialText) => {
-          latestStreamedText = partialText;
+        onUpdate: (update) => {
+          latestStreamedAnswer = update.answerContent;
+          latestStreamedThinking = update.thinkingContent;
+          setStreamingIsThinking(update.isThinkingPhase);
           setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: partialText } : m))
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: update.answerContent,
+                    thinkingContent: update.thinkingContent || undefined,
+                  }
+                : m
+            )
           );
         },
       });
@@ -784,75 +799,66 @@ export default function App() {
           id: assistantId,
           role: 'assistant',
           content: reply.text,
+          thinkingContent: reply.thinkingContent,
           timestamp: new Date().toISOString(),
           engineLabel: reply.engineLabel,
           durationMs: reply.durationMs,
         },
       ];
       setMessages(completedMessages);
-      await syncAutoSaveFile(
-        autoSaveHandle,
-        completedMessages,
-        currentFilename,
-        activeEngine,
-        createdAt
-      );
+      await syncAutoSaveFile(autoSaveHandle, completedMessages, currentFilename, createdAt);
     } catch (err) {
       const isAborted =
         (err instanceof Error && err.name === 'AbortError') || controller.signal.aborted;
       const elapsed = Math.round(performance.now() - startedAt);
 
-      if (isAborted && latestStreamedText.trim().length > 0) {
+      if (
+        isAborted &&
+        (latestStreamedAnswer.trim().length > 0 || latestStreamedThinking.trim().length > 0)
+      ) {
+        const stoppedBody = latestStreamedAnswer.trim()
+          ? `${latestStreamedAnswer.trim()}\n\n${strings.chat.stoppedByUser}`
+          : strings.chat.stoppedByUser;
         const stoppedMessages: ChatMessage[] = [
           ...priorMessages,
           userMsg,
           {
             id: assistantId,
             role: 'assistant',
-            content: `${latestStreamedText.trim()}\n\n_(Stopped by user)_`,
+            content: stoppedBody,
+            thinkingContent: latestStreamedThinking.trim() || undefined,
             timestamp: new Date().toISOString(),
             engineLabel: activeMeta.name,
             durationMs: elapsed,
           },
         ];
         setMessages(stoppedMessages);
-        await syncAutoSaveFile(
-          autoSaveHandle,
-          stoppedMessages,
-          currentFilename,
-          activeEngine,
-          createdAt
-        );
+        await syncAutoSaveFile(autoSaveHandle, stoppedMessages, currentFilename, createdAt);
       } else {
         const errText = isAborted
-          ? 'Response generation was canceled.'
+          ? strings.chat.canceledText
           : err instanceof Error
           ? err.message
-          : `An error occurred while generating a response with ${activeMeta.name}.`;
+          : strings.chat.genericError;
         const fallbackMessages: ChatMessage[] = [
           ...priorMessages,
           userMsg,
           {
             id: assistantId,
             role: 'assistant',
-            content: `Unable to process message right now: ${errText}`,
+            content: strings.chat.unableToProcess(errText),
             timestamp: new Date().toISOString(),
             engineLabel: activeMeta.name,
           },
         ];
         setMessages(fallbackMessages);
-        await syncAutoSaveFile(
-          autoSaveHandle,
-          fallbackMessages,
-          currentFilename,
-          activeEngine,
-          createdAt
-        );
+        await syncAutoSaveFile(autoSaveHandle, fallbackMessages, currentFilename, createdAt);
       }
     } finally {
       abortControllerRef.current = null;
       setIsGenerating(false);
       setStreamingMessageId(null);
+      setStreamingIsThinking(false);
     }
   };
 
@@ -873,7 +879,7 @@ export default function App() {
     }
   };
 
-  const activeEngineMeta = AI_ENGINES[activeEngine];
+  const activeEngineMeta = AI_ENGINES[ACTIVE_ENGINE];
   const isModelReady = modelState.status === 'ready';
   const isModelBusy =
     modelState.status === 'downloading' ||
@@ -882,55 +888,18 @@ export default function App() {
 
   const statusLabel =
     modelState.status === 'ready'
-      ? `${activeEngineMeta.shortName} Ready Offline`
+      ? strings.metadata.statusReady
       : modelState.status === 'downloading'
-      ? `Downloading (${modelState.progress}%)`
+      ? strings.metadata.statusDownloading(modelState.progress)
       : modelState.status === 'loading'
-      ? 'Loading Model...'
+      ? strings.metadata.statusLoading
       : modelState.status === 'checking'
-      ? 'Checking Cache...'
+      ? strings.metadata.statusChecking
       : modelState.status === 'error'
-      ? 'Load Failed'
+      ? strings.metadata.statusError
       : swReady
-      ? 'Ready to Download'
-      : 'Not Active';
-
-  const renderModelSelector = () => (
-    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-      {ENGINE_ORDER.map((id) => {
-        const meta = AI_ENGINES[id];
-        const selected = id === activeEngine;
-        const cachedOrLoaded = isModelLoaded(id);
-        return (
-          <button
-            key={id}
-            type="button"
-            disabled={isModelBusy || isGenerating}
-            onClick={() => handleSelectEngine(id)}
-            className={`flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-              selected
-                ? 'border-[#2B4ACB] bg-[#2B4ACB]/[0.06] dark:border-[#5C7CFA] dark:bg-[#5C7CFA]/10'
-                : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-[#0D1117]/60 dark:hover:border-slate-700'
-            }`}
-          >
-            <div className="flex w-full items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                {meta.name}
-              </span>
-              <span className="font-mono text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                {cachedOrLoaded ? 'Loaded' : meta.approxSizeLabel}
-              </span>
-            </div>
-            <span className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              {id === 'lamini-flan-t5'
-                ? '248M · Better reasoning & detail'
-                : '80M · Faster & ultra lightweight'}
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
+      ? strings.metadata.statusCanDownload
+      : strings.metadata.statusInactive;
 
   const renderActivationPanel = (compact = false) => {
     if (isModelReady) return null;
@@ -941,20 +910,13 @@ export default function App() {
           compact ? 'mb-4' : 'mt-6'
         } rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-[#161B22]`}
       >
-        <div className="mb-3.5">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Choose Local Model
-          </p>
-          {renderModelSelector()}
-        </div>
-
-        <div className="flex flex-col gap-3 border-t border-slate-100 pt-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800/80">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               {activeEngineMeta.name}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              {activeEngineMeta.description}
+              {strings.engineDescription}
             </p>
           </div>
 
@@ -966,7 +928,7 @@ export default function App() {
             >
               <Download className="h-4 w-4 shrink-0" />
               <span>
-                Download &amp; Activate ({activeEngineMeta.approxSizeLabel})
+                {strings.activation.downloadAndActivate(activeEngineMeta.approxSizeLabel)}
               </span>
             </button>
           )}
@@ -976,11 +938,7 @@ export default function App() {
         {memoryInfo.isLowMemory && (
           <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>
-              Device note: Detected RAM is under 4 GB
-              {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}. Try{' '}
-              <strong>Flan-T5 Small (~91 MB)</strong> for smoother performance.
-            </span>
+            <span>{strings.activation.lowRamWarning(memoryInfo.deviceMemoryGb)}</span>
           </div>
         )}
 
@@ -1035,7 +993,7 @@ export default function App() {
         accept=".json,.aichat,.txt"
         onChange={handleFileInputChange}
         className="hidden"
-        aria-label="Open chat file from device"
+        aria-label={strings.header.openFileTitle}
       />
 
       {/* Top Bar: Compact 56px single-row header */}
@@ -1045,11 +1003,11 @@ export default function App() {
           <div className="flex min-w-0 items-center gap-2 text-left whitespace-nowrap shrink-0">
             <img
               src="/icon.svg"
-              alt="Local AI icon"
+              alt={strings.brandTitle}
               className="h-7 w-7 shrink-0 rounded-lg"
             />
             <span className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base whitespace-nowrap">
-              Local AI
+              {strings.brandTitle}
             </span>
           </div>
 
@@ -1058,60 +1016,61 @@ export default function App() {
             <button
               type="button"
               onClick={() => setHistorySheetOpen(true)}
-              title="Saved Chat History & Delete"
-              aria-label="Saved Chat History"
+              title={strings.header.historyTitle}
+              aria-label={strings.header.historyTitle}
               className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
               <History className="h-4 w-4 shrink-0" />
               <span className="hidden lg:inline">
-                History{sessions.length > 0 ? ` (${sessions.length})` : ''}
+                {strings.header.historyLabel}
+                {sessions.length > 0 ? ` (${sessions.length})` : ''}
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => void handleOpenFileClick()}
-              title="Open & Continue Chat File (.json, .aichat, .txt)"
-              aria-label="Open Chat File"
+              title={strings.header.openFileTitle}
+              aria-label={strings.header.openFileTitle}
               className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
               <FolderOpen className="h-4 w-4 shrink-0" />
-              <span className="hidden lg:inline">Open File</span>
+              <span className="hidden lg:inline">{strings.header.openFileLabel}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSaveSheetOpen(true)}
-              title="Save Chat to Device File"
-              aria-label="Save Chat"
+              title={strings.header.saveTitle}
+              aria-label={strings.header.saveTitle}
               className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
               <Save className="h-4 w-4 shrink-0" />
-              <span className="hidden lg:inline">Save</span>
+              <span className="hidden lg:inline">{strings.header.saveLabel}</span>
             </button>
 
             <button
               type="button"
               onClick={handleNewChat}
-              title="Start New Chat"
-              aria-label="Start New Chat"
+              title={strings.header.newChatTitle}
+              aria-label={strings.header.newChatTitle}
               className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] sm:px-2 lg:px-2.5 whitespace-nowrap shrink-0"
             >
               <MessageSquarePlus className="h-4 w-4 shrink-0" />
-              <span className="hidden lg:inline">New</span>
+              <span className="hidden lg:inline">{strings.header.newChatLabel}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsDark((prev) => !prev)}
-              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-              title={isDark ? 'Light Theme' : 'Dark Theme'}
+              aria-label={isDark ? strings.header.switchToLight : strings.header.switchToDark}
+              title={isDark ? strings.header.lightTheme : strings.header.darkTheme}
               className="inline-flex min-h-[40px] min-w-[36px] items-center justify-center rounded-xl text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:min-w-[40px] shrink-0"
             >
               {isDark ? <Sun className="h-4 w-4 shrink-0" /> : <Moon className="h-4 w-4 shrink-0" />}
             </button>
 
-            <PWAInstallButton pwa={pwa} variant="header" />
+            <PWAInstallButton pwa={pwa} strings={strings} variant="header" />
           </div>
         </div>
       </header>
@@ -1119,21 +1078,24 @@ export default function App() {
       {/* Main Scrollable Chat Workspace */}
       <main className="relative flex-1 overflow-x-hidden overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-[920px] flex-col px-3.5 py-4 sm:px-6">
-          {/* Mobile Install Banner (Zero horizontal scroll, thumb-friendly) */}
-          <PWAInstallButton pwa={pwa} variant="mobile-bar" />
+          {/* Mobile Install Banner */}
+          <PWAInstallButton pwa={pwa} strings={strings} variant="mobile-bar" />
 
           {/* Clean Unboxed Metadata Strip */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-200/70 pb-3 text-xs text-slate-600 dark:border-slate-800/80 dark:text-slate-400">
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <span className="inline-flex min-w-0 max-w-[230px] sm:max-w-[340px] items-center gap-1.5 font-mono text-slate-800 dark:text-slate-200">
                 <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#2B4ACB] dark:text-[#5C7CFA]" />
-                <span className="truncate">Active File: {activeFilename}</span>
+                <span className="truncate">
+                  {strings.metadata.activeFile}: {activeFilename}
+                </span>
               </span>
               {autoSaveHandle && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                    Auto-Save Active{lastSavedAt ? ` (${lastSavedAt})` : ''}
+                    {strings.metadata.autoSaveActive}
+                    {lastSavedAt ? ` (${lastSavedAt})` : ''}
                   </span>
                 </>
               )}
@@ -1157,27 +1119,14 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
                     <WifiOff className="h-3.5 w-3.5 shrink-0" />
-                    <span>Offline Mode</span>
+                    <span>{strings.metadata.offlineMode}</span>
                   </span>
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <label className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
-                <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                <select
-                  aria-label="Select local AI model"
-                  value={activeEngine}
-                  disabled={isModelBusy || isGenerating}
-                  onChange={(e) => handleSelectEngine(e.target.value as AiEngineId)}
-                  className="cursor-pointer rounded-md bg-transparent py-0.5 pr-1 font-medium text-slate-800 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:text-slate-200"
-                >
-                  {ENGINE_ORDER.map((id) => (
-                    <option key={id} value={id} className="bg-white text-slate-900 dark:bg-[#161B22] dark:text-white">
-                      {AI_ENGINES[id].name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {activeEngineMeta.name}
+              </span>
             </div>
           </div>
 
@@ -1200,11 +1149,7 @@ export default function App() {
           {isModelReady && memoryInfo.isLowMemory && messages.length === 0 && (
             <div className="mb-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span>
-                Detected device RAM is under 4 GB
-                {memoryInfo.deviceMemoryGb ? ` (${memoryInfo.deviceMemoryGb} GB)` : ''}; model
-                responses may take slightly longer.
-              </span>
+              <span>{strings.activation.lowRamWarning(memoryInfo.deviceMemoryGb)}</span>
             </div>
           )}
 
@@ -1213,14 +1158,15 @@ export default function App() {
             <div className="flex flex-1 flex-col justify-center py-6">
               <div className="mx-auto w-full max-w-xl">
                 <h1 className="text-balance text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-                  Private Local AI on Your Device
+                  {strings.hero.title}
                 </h1>
                 <p className="mt-2.5 text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-                  Powered by <strong>LaMini-Flan-T5</strong> and <strong>Flan-T5 Small</strong>{' '}
-                  running directly in your browser on phone or laptop without sending chats to any
-                  server. Save conversations to <span className="font-mono text-xs">.json</span> /{' '}
-                  <span className="font-mono text-xs">.aichat</span> files to reopen and continue
-                  anytime.
+                  {strings.hero.subtitleBefore}
+                  <strong>Qwen 3 0.6B (WASM)</strong>
+                  {strings.hero.subtitleMiddle}
+                  <span className="font-mono text-xs">.json</span> /{' '}
+                  <span className="font-mono text-xs">.aichat</span>
+                  {strings.hero.subtitleAfter}
                 </p>
 
                 {renderActivationPanel(false)}
@@ -1232,7 +1178,7 @@ export default function App() {
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
                   >
                     <FileUp className="h-4 w-4 text-[#2B4ACB] dark:text-[#5C7CFA]" />
-                    <span>Open &amp; Continue Chat File</span>
+                    <span>{strings.hero.openFileBtn}</span>
                   </button>
                   {sessions.length > 0 && (
                     <button
@@ -1241,7 +1187,7 @@ export default function App() {
                       className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#161B22] dark:text-slate-100 dark:hover:bg-slate-800"
                     >
                       <History className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                      <span>Chat History ({sessions.length})</span>
+                      <span>{strings.hero.historyBtn(sessions.length)}</span>
                     </button>
                   )}
                 </div>
@@ -1249,11 +1195,11 @@ export default function App() {
                 <div className="mt-8 border-t border-slate-200/80 pt-5 dark:border-slate-800">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {isModelReady
-                      ? `Try starting a conversation with ${activeEngineMeta.name}`
-                      : `Example prompts (enabled once ${activeEngineMeta.name} finishes downloading)`}
+                      ? strings.hero.promptsReady
+                      : strings.hero.promptsDisabled}
                   </p>
                   <div className="mt-2.5 grid gap-2">
-                    {STARTER_PROMPTS.map((prompt, idx) => (
+                    {strings.starterPrompts.map((prompt, idx) => (
                       <button
                         key={idx}
                         type="button"
@@ -1275,7 +1221,8 @@ export default function App() {
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
                 const isThisStreaming = streamingMessageId === msg.id && isGenerating;
-                const timeStr = new Date(msg.timestamp).toLocaleTimeString('en-US', {
+                const isThisThinking = isThisStreaming && streamingIsThinking;
+                const timeStr = new Date(msg.timestamp).toLocaleTimeString(strings.locale, {
                   hour: '2-digit',
                   minute: '2-digit',
                 });
@@ -1296,13 +1243,33 @@ export default function App() {
                         <p className="whitespace-pre-wrap text-[15px] leading-relaxed break-words">
                           {msg.content}
                         </p>
-                      ) : msg.content ? (
-                        <MessageContent content={msg.content} />
                       ) : (
-                        <span className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>{activeEngineMeta.name} is thinking...</span>
-                        </span>
+                        <>
+                          {(msg.thinkingContent || isThisThinking) && (
+                            <ThinkingSection
+                              thinkingContent={msg.thinkingContent || ''}
+                              isThinkingPhase={isThisThinking}
+                              thinkingInProgressLabel={strings.chat.thinkingInProgress}
+                              thinkingDoneLabel={strings.chat.thinkingDone}
+                              showLabel={strings.chat.showThinking}
+                              hideLabel={strings.chat.hideThinking}
+                            />
+                          )}
+
+                          {msg.content ? (
+                            <MessageContent
+                              content={msg.content}
+                              copyLabel={strings.chat.copy}
+                              copiedLabel={strings.chat.copied}
+                              codeFallbackLabel={strings.chat.codeFallback}
+                            />
+                          ) : !isThisThinking ? (
+                            <span className="inline-flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              <span>{strings.chat.generatingPlaceholder}</span>
+                            </span>
+                          ) : null}
+                        </>
                       )}
                     </div>
 
@@ -1324,7 +1291,7 @@ export default function App() {
                           <span className="font-mono">
                             {msg.durationMs < 1000
                               ? `${msg.durationMs} ms`
-                              : `${(msg.durationMs / 1000).toFixed(1)} s`}
+                              : `${(msg.durationMs / 1000).toFixed(1)} ${strings.chat.secondsUnit}`}
                           </span>
                         </>
                       )}
@@ -1340,13 +1307,13 @@ export default function App() {
                               <>
                                 <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                                 <span className="text-emerald-700 dark:text-emerald-400">
-                                  Copied
+                                  {strings.chat.copied}
                                 </span>
                               </>
                             ) : (
                               <>
                                 <Copy className="h-3 w-3" />
-                                <span>Copy</span>
+                                <span>{strings.chat.copy}</span>
                               </>
                             )}
                           </button>
@@ -1367,19 +1334,45 @@ export default function App() {
           <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#2B4ACB]/15 backdrop-blur-xs">
             <div className="rounded-2xl border-2 border-dashed border-[#2B4ACB] bg-white px-6 py-5 text-center shadow-lg dark:border-[#5C7CFA] dark:bg-[#161B22]">
               <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                Drop your chat file (.json, .aichat, .txt) here
+                {strings.dragDrop.title}
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                History and context will load immediately so you can continue chatting
+                {strings.dragDrop.subtitle}
               </p>
             </div>
           </div>
         )}
       </main>
 
-      {/* Bottom Thumb-Zone Composer */}
-      <footer className="shrink-0 border-t border-slate-200/80 bg-white/95 pt-2.5 pb-safe dark:border-slate-800 dark:bg-[#161B22]/95">
+      {/* Bottom Thumb-Zone Composer with Thinking Mode Toggle */}
+      <footer className="shrink-0 border-t border-slate-200/80 bg-white/95 pt-2 pb-safe dark:border-slate-800 dark:bg-[#161B22]/95">
         <div className="mx-auto w-full max-w-[920px] px-3.5 sm:px-6">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => setThinkingEnabled((prev) => !prev)}
+              aria-pressed={thinkingEnabled}
+              title={
+                thinkingEnabled ? strings.chat.thinkingOnTitle : strings.chat.thinkingOffTitle
+              }
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55 whitespace-nowrap ${
+                thinkingEnabled
+                  ? 'border-[#2B4ACB]/40 bg-[#2B4ACB]/10 text-[#2B4ACB] dark:border-[#5C7CFA]/50 dark:bg-[#5C7CFA]/15 dark:text-[#748FFC]'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0D1117] dark:text-slate-400 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Brain className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {thinkingEnabled ? strings.chat.thinkingOnBadge : strings.chat.thinkingOffBadge}
+              </span>
+            </button>
+
+            <span className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+              {thinkingEnabled ? strings.chat.thinkingOnTitle : strings.chat.thinkingOffTitle}
+            </span>
+          </div>
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1396,31 +1389,31 @@ export default function App() {
               disabled={!isModelReady}
               placeholder={
                 isModelReady
-                  ? `Message ${activeEngineMeta.name}... (Enter to send · Shift+Enter for new line)`
-                  : `Activate ${activeEngineMeta.name} (${activeEngineMeta.approxSizeLabel}) above first...`
+                  ? strings.chat.composerPlaceholderReady(thinkingEnabled)
+                  : strings.chat.composerPlaceholderLocked(activeEngineMeta.approxSizeLabel)
               }
-              aria-label="Message for Local AI"
+              aria-label={strings.chat.composerAria}
               className="max-h-40 min-h-[44px] flex-1 resize-none rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-[15px] leading-snug text-slate-900 caret-[#2B4ACB] placeholder:text-slate-400 focus:border-[#2B4ACB] focus:bg-white focus:text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-[#0D1117] dark:text-[#F0F6FC] dark:caret-[#5C7CFA] dark:placeholder:text-slate-500 dark:focus:border-[#5C7CFA] dark:focus:bg-[#0D1117] dark:focus:text-[#F0F6FC] dark:disabled:bg-slate-900 dark:disabled:text-slate-500"
             />
             {isGenerating ? (
               <button
                 type="button"
                 onClick={handleStopGenerating}
-                aria-label="Stop response"
+                aria-label={strings.chat.stopAria}
                 className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-rose-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-rose-700"
               >
                 <Square className="h-4 w-4 fill-current" />
-                <span className="hidden sm:inline">Stop</span>
+                <span className="hidden sm:inline">{strings.chat.stopLabel}</span>
               </button>
             ) : (
               <button
                 type="submit"
                 disabled={!isModelReady || !inputText.trim()}
-                aria-label="Send message"
+                aria-label={strings.chat.sendAria}
                 className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#2B4ACB] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#233DA8] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
               >
                 <SendHorizontal className="h-4 w-4" />
-                <span className="hidden sm:inline">Send</span>
+                <span className="hidden sm:inline">{strings.chat.sendLabel}</span>
               </button>
             )}
           </form>
@@ -1435,6 +1428,7 @@ export default function App() {
         activeSessionId={activeSessionId}
         onSelectSession={(session) => void handleSelectHistorySession(session)}
         onConfirmDeleteSession={handleConfirmDeleteSession}
+        strings={strings}
       />
 
       <SaveChatSheet
@@ -1448,10 +1442,11 @@ export default function App() {
         onDisconnectAutoSave={() => {
           setAutoSaveHandle(null);
           void removeAutoSaveHandleForSession(activeSessionId);
-          showNotice('info', 'File Auto-Save mode disconnected.');
+          showNotice('info', strings.notices.autoSaveDisconnected);
         }}
         onSaveFormat={(format) => void handleSaveFormat(format)}
         messageCount={messages.length}
+        strings={strings}
       />
     </div>
   );

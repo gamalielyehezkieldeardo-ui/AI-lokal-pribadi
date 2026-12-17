@@ -34,7 +34,7 @@ export default defineConfig(() => {
           name: 'Local Private AI',
           short_name: 'Local AI',
           description:
-            'Private offline AI assistant powered by LaMini-Flan-T5 and Flan-T5 Small on phone and laptop with direct local file chat storage.',
+            'Private offline AI assistant powered by Qwen 3 0.6B (WASM) with Thinking Mode on phone and laptop with direct local file chat storage.',
           theme_color: '#2B4ACB',
           background_color: '#0D1117',
           display: 'standalone',

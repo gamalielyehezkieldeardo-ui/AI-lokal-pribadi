@@ -4,21 +4,20 @@ import {
   LogLevel,
   pipeline,
   TextStreamer,
-  type Text2TextGenerationPipeline,
+  type TextGenerationPipeline,
 } from '@huggingface/transformers';
+import { getAppStrings, type AppStrings, type DeviceLanguage } from '../i18n/translations';
 import {
   AI_ENGINES,
+  QWEN3_WASM_MODEL_ID,
   type AiEngineId,
   type ChatMessage,
   type ModelRuntimeState,
 } from '../types/chat';
 
-const CACHED_FLAG_KEYS: Record<AiEngineId, string> = {
-  'lamini-flan-t5': 'local_ai_lamini_flan_t5_cached_v1',
-  'flan-t5-small': 'local_ai_flan_t5_small_cached_v1',
-};
+const QWEN3_CACHED_FLAG_KEY = 'local_ai_qwen3_06b_wasm_cached_v1';
 
-// Configure Transformers.js for local browser cache & offline inference
+// Configure Transformers.js for browser WASM execution & offline weight caching
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.logLevel = LogLevel.ERROR;
@@ -27,8 +26,19 @@ interface NavigatorWithMemory {
   deviceMemory?: number;
 }
 
-const pipelineCache = new Map<AiEngineId, Text2TextGenerationPipeline>();
-const activeLoadPromises = new Map<AiEngineId, Promise<AiEngineId>>();
+export interface QwenChatTurn {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export interface ParsedThinkingOutput {
+  thinkingContent: string;
+  answerContent: string;
+  isThinkingPhase: boolean;
+}
+
+let generatorInstance: TextGenerationPipeline | null = null;
+let loadPromise: Promise<AiEngineId> | null = null;
 
 export function formatMegabytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -52,95 +62,94 @@ export function getDeviceMemoryInfo(): {
   return { deviceMemoryGb: null, isLowMemory: false };
 }
 
-function setCachedFlag(engineId: AiEngineId, cached: boolean): void {
-  const key = CACHED_FLAG_KEYS[engineId];
+function setCachedFlag(cached: boolean): void {
   try {
     if (cached) {
-      localStorage.setItem(key, '1');
+      localStorage.setItem(QWEN3_CACHED_FLAG_KEY, '1');
     } else {
-      localStorage.removeItem(key);
+      localStorage.removeItem(QWEN3_CACHED_FLAG_KEY);
     }
   } catch {
     // Ignore storage error
   }
 }
 
-export function hasCachedFlag(engineId: AiEngineId): boolean {
+export function hasCachedFlag(): boolean {
   try {
-    return localStorage.getItem(CACHED_FLAG_KEYS[engineId]) === '1';
+    return localStorage.getItem(QWEN3_CACHED_FLAG_KEY) === '1';
   } catch {
     return false;
   }
 }
 
-export async function isModelCachedOffline(engineId: AiEngineId): Promise<boolean> {
-  const meta = AI_ENGINES[engineId];
+export async function isModelCachedOffline(): Promise<boolean> {
+  const meta = AI_ENGINES['qwen-3-0.6b-wasm'];
   try {
     if (typeof caches !== 'undefined') {
       const cacheKey = env.cacheKey || 'transformers-cache';
       const cache = await caches.open(cacheKey);
       const keys = await cache.keys();
-      const hasEncoder = keys.some(
-        (req) => req.url.includes(meta.cacheSlug) && req.url.includes('encoder_model')
+      const hasOnnx = keys.some(
+        (req) =>
+          req.url.includes(meta.cacheSlug) &&
+          req.url.includes('model_q4') &&
+          (req.url.includes('.onnx_data') || req.url.includes('.onnx'))
       );
-      const hasDecoder = keys.some(
-        (req) => req.url.includes(meta.cacheSlug) && req.url.includes('decoder_model')
-      );
-      const hasWeights = hasEncoder && hasDecoder;
-      setCachedFlag(engineId, hasWeights);
-      return hasWeights;
+      setCachedFlag(hasOnnx);
+      return hasOnnx;
     }
   } catch {
     // Fallback to localStorage flag
   }
-  return hasCachedFlag(engineId);
+  return hasCachedFlag();
 }
 
-export function isModelLoaded(engineId: AiEngineId): boolean {
-  return pipelineCache.has(engineId);
+export function isModelLoaded(): boolean {
+  return Boolean(generatorInstance);
 }
 
-export async function loadT5Model(
-  engineId: AiEngineId,
-  onStateChange: (state: ModelRuntimeState) => void
+export async function loadQwenModel(
+  onStateChange: (state: ModelRuntimeState) => void,
+  strings: AppStrings = getAppStrings()
 ): Promise<AiEngineId> {
-  const existingPromise = activeLoadPromises.get(engineId);
-  if (existingPromise) {
-    return existingPromise;
+  if (loadPromise) {
+    return loadPromise;
   }
 
+  const engineId: AiEngineId = 'qwen-3-0.6b-wasm';
   const meta = AI_ENGINES[engineId];
 
-  const promise = (async (): Promise<AiEngineId> => {
-    if (pipelineCache.has(engineId)) {
+  loadPromise = (async (): Promise<AiEngineId> => {
+    if (generatorInstance) {
       onStateChange({
         status: 'ready',
         progress: 100,
         loadedBytes: meta.approxBytes,
         totalBytes: meta.approxBytes,
-        statusText: `${meta.name} Ready Offline`,
+        statusText: strings.activation.readyOffline,
         cachedOffline: true,
       });
       return engineId;
     }
 
-    const cachedBefore = await isModelCachedOffline(engineId);
+    const cachedBefore = await isModelCachedOffline();
     onStateChange({
       status: cachedBefore ? 'loading' : 'downloading',
       progress: cachedBefore ? 90 : 0,
       loadedBytes: 0,
       totalBytes: meta.approxBytes,
       statusText: cachedBefore
-        ? `Loading ${meta.name} from browser cache...`
-        : `Downloading ${meta.name} (${meta.approxSizeLabel})...`,
+        ? strings.activation.loadingFromCache()
+        : strings.activation.downloadingModel(0, '0 MB', meta.approxSizeLabel),
       cachedOffline: cachedBefore,
     });
 
     const fileProgressMap = new Map<string, { loaded: number; total: number }>();
 
     try {
-      const loadedPipeline = await pipeline('text2text-generation', meta.modelRef, {
-        dtype: 'q8',
+      const loadedPipeline = await pipeline('text-generation', QWEN3_WASM_MODEL_ID, {
+        device: 'wasm',
+        dtype: 'q4',
         progress_callback: (info) => {
           if (info.status === 'progress_total') {
             const safeTotal = info.total > 0 ? info.total : meta.approxBytes;
@@ -152,10 +161,14 @@ export async function loadT5Model(
               loadedBytes: info.loaded,
               totalBytes: safeTotal,
               statusText: isFinishing
-                ? `Initializing ${meta.name} runtime...`
+                ? strings.activation.initializingRuntime
                 : cachedBefore
-                ? `Loading from browser cache (${pct}%)...`
-                : `Downloading ${meta.name}: ${pct}% (${formatMegabytes(info.loaded)} / ${formatMegabytes(safeTotal)})`,
+                ? strings.activation.loadingFromCache(pct)
+                : strings.activation.downloadingModel(
+                    pct,
+                    formatMegabytes(info.loaded),
+                    formatMegabytes(safeTotal)
+                  ),
               cachedOffline: cachedBefore || isFinishing,
             });
             return;
@@ -180,8 +193,8 @@ export async function loadT5Model(
               loadedBytes: loadedSum,
               totalBytes: safeTotal,
               statusText: cachedBefore
-                ? `Loading from browser cache (${pct}%)...`
-                : `Downloading ${info.file}: ${pct}%`,
+                ? strings.activation.loadingFromCache(pct)
+                : strings.activation.downloadingFile(info.file, pct),
               cachedOffline: cachedBefore,
             });
           } else if (info.status === 'ready') {
@@ -190,21 +203,21 @@ export async function loadT5Model(
               progress: 99,
               loadedBytes: meta.approxBytes,
               totalBytes: meta.approxBytes,
-              statusText: `Preparing ${meta.name} pipeline...`,
+              statusText: strings.activation.preparingPipeline,
               cachedOffline: true,
             });
           }
         },
       });
 
-      pipelineCache.set(engineId, loadedPipeline);
-      setCachedFlag(engineId, true);
+      generatorInstance = loadedPipeline;
+      setCachedFlag(true);
       onStateChange({
         status: 'ready',
         progress: 100,
         loadedBytes: meta.approxBytes,
         totalBytes: meta.approxBytes,
-        statusText: `${meta.name} Ready Offline`,
+        statusText: strings.activation.readyOffline,
         cachedOffline: true,
       });
       return engineId;
@@ -212,47 +225,93 @@ export async function loadT5Model(
       const rawMessage = err instanceof Error ? err.message : String(err);
       const isOfflineErr = typeof navigator !== 'undefined' && !navigator.onLine;
       const friendlyError = isOfflineErr
-        ? `Your device is offline and ${meta.name} model files are not yet cached in this browser. Connect to the internet once to download (${meta.approxSizeLabel}).`
-        : `Failed to load ${meta.name}: ${rawMessage}`;
+        ? strings.activation.offlineNotCachedError(meta.approxSizeLabel)
+        : strings.activation.failedWithMessage(rawMessage);
 
       onStateChange({
         status: 'error',
         progress: 0,
         loadedBytes: 0,
         totalBytes: 0,
-        statusText: 'Failed to Load Model',
-        cachedOffline: await isModelCachedOffline(engineId).catch(() => false),
+        statusText: strings.activation.failedToLoad,
+        cachedOffline: await isModelCachedOffline().catch(() => false),
         errorMessage: friendlyError,
       });
       throw new Error(friendlyError);
     }
   })();
 
-  activeLoadPromises.set(engineId, promise);
   try {
-    return await promise;
+    return await loadPromise;
   } finally {
-    activeLoadPromises.delete(engineId);
+    loadPromise = null;
   }
 }
 
-function sanitizeT5Output(rawText: string): string {
+function sanitizeQwenRawText(rawText: string): string {
   return rawText
-    .replace(/<pad>/gi, '')
-    .replace(/<\/s>/gi, '')
-    .replace(/<unk>/gi, '')
-    .trimStart();
+    .replace(/<\|im_end\|>[\s\S]*$/i, '')
+    .replace(/<\|endoftext\|>[\s\S]*$/i, '')
+    .replace(/^<\|im_start\|>assistant\s*/i, '');
+}
+
+export function splitThinkingAndAnswer(
+  rawText: string,
+  thinkingEnabled: boolean
+): ParsedThinkingOutput {
+  const sanitized = sanitizeQwenRawText(rawText);
+
+  if (!thinkingEnabled) {
+    const cleaned = sanitized
+      .replace(/<think>\s*<\/think>/gi, '')
+      .replace(/^<\/?think>/gi, '')
+      .trimStart();
+    return {
+      thinkingContent: '',
+      answerContent: cleaned,
+      isThinkingPhase: false,
+    };
+  }
+
+  const openIdx = sanitized.indexOf('<think>');
+  const closeIdx = sanitized.indexOf('</think>');
+
+  if (closeIdx !== -1) {
+    const startAfterOpen = openIdx !== -1 && openIdx < closeIdx ? openIdx + '<think>'.length : 0;
+    const thinkingContent = sanitized.slice(startAfterOpen, closeIdx).trim();
+    const answerContent = sanitized.slice(closeIdx + '</think>'.length).trimStart();
+    return {
+      thinkingContent,
+      answerContent,
+      isThinkingPhase: false,
+    };
+  }
+
+  if (openIdx !== -1) {
+    const thinkingContent = sanitized.slice(openIdx + '<think>'.length).trimStart();
+    return {
+      thinkingContent,
+      answerContent: '',
+      isThinkingPhase: true,
+    };
+  }
+
+  return {
+    thinkingContent: '',
+    answerContent: sanitized.trimStart(),
+    isThinkingPhase: false,
+  };
 }
 
 function detectAndTrimRepetitionLoop(text: string): {
   looped: boolean;
   trimmed: string;
 } {
-  if (text.length < 48) {
+  if (text.length < 64) {
     return { looped: false, trimmed: text };
   }
 
-  const tailRepeatMatch = text.match(/([\s\S]{6,80}?)\1{2,}$/);
+  const tailRepeatMatch = text.match(/([\s\S]{8,90}?)\1{2,}$/);
   if (tailRepeatMatch && typeof tailRepeatMatch.index === 'number') {
     const firstUnitEnd = tailRepeatMatch.index + tailRepeatMatch[1].length;
     const candidate = text.slice(0, firstUnitEnd).trimEnd();
@@ -265,7 +324,7 @@ function detectAndTrimRepetitionLoop(text: string): {
   if (lines.length >= 3) {
     const lastLine = lines[lines.length - 1].trim();
     const prevLine = lines[lines.length - 2].trim();
-    if (lastLine.length >= 8 && lastLine === prevLine) {
+    if (lastLine.length >= 10 && lastLine === prevLine) {
       const candidate = lines.slice(0, -1).join('\n').trimEnd();
       if (candidate.length > 0) {
         return { looped: true, trimmed: candidate };
@@ -282,7 +341,7 @@ function detectAndTrimRepetitionLoop(text: string): {
     const kept: string[] = [];
     for (const s of sentences) {
       const norm = s.toLowerCase().replace(/\s+/g, ' ');
-      if (norm.length >= 16 && seen.has(norm)) {
+      if (norm.length >= 18 && seen.has(norm)) {
         return { looped: true, trimmed: kept.join(' ').trimEnd() };
       }
       seen.add(norm);
@@ -293,9 +352,20 @@ function detectAndTrimRepetitionLoop(text: string): {
   return { looped: false, trimmed: text };
 }
 
-export function buildT5Prompt(prompt: string, history: ChatMessage[]): string {
-  const cleanPrompt = prompt.trim();
-  const validHistory = history
+export function buildQwenChatMessages(
+  prompt: string,
+  history: ChatMessage[],
+  language: DeviceLanguage
+): QwenChatTurn[] {
+  const systemMessage: QwenChatTurn = {
+    role: 'system',
+    content:
+      language === 'id'
+        ? 'Anda adalah asisten AI lokal yang membantu, akurat, dan ringkas. Jawablah dalam bahasa yang sama dengan pertanyaan pengguna tanpa mengulang kalimat.'
+        : 'You are a helpful, accurate, and concise local AI assistant. Reply in the same language as the user prompt without repeating sentences.',
+  };
+
+  const recentHistory = history
     .filter((m) => {
       const trimmed = m.content.trim();
       return (
@@ -309,42 +379,63 @@ export function buildT5Prompt(prompt: string, history: ChatMessage[]): string {
     })
     .slice(-4);
 
-  if (validHistory.length === 0) {
-    return cleanPrompt;
+  const alternating: QwenChatTurn[] = [];
+  for (const msg of recentHistory) {
+    const role: 'user' | 'assistant' = msg.role === 'assistant' ? 'assistant' : 'user';
+    const cleanContent = msg.content.trim();
+    if (alternating.length === 0 && role === 'assistant') {
+      continue;
+    }
+    const prev = alternating[alternating.length - 1];
+    if (prev && prev.role === role) {
+      prev.content = `${prev.content}\n\n${cleanContent}`;
+    } else {
+      alternating.push({ role, content: cleanContent });
+    }
   }
 
-  const contextLines = validHistory.map((m) => {
-    const speaker = m.role === 'user' ? 'User' : 'Assistant';
-    const compactContent = m.content.trim().slice(0, 220);
-    return `${speaker}: ${compactContent}`;
-  });
+  const trimmedPrompt = prompt.trim();
+  const lastTurn = alternating[alternating.length - 1];
+  if (lastTurn && lastTurn.role === 'user') {
+    lastTurn.content = `${lastTurn.content}\n\n${trimmedPrompt}`;
+  } else {
+    alternating.push({ role: 'user', content: trimmedPrompt });
+  }
 
-  return `Conversation context:\n${contextLines.join('\n')}\n\nUser: ${cleanPrompt}\nAssistant:`;
+  return [systemMessage, ...alternating];
 }
 
-export async function streamT5Reply(options: {
-  engineId: AiEngineId;
+export async function streamQwenReply(options: {
   prompt: string;
   history: ChatMessage[];
-  onToken: (partialText: string) => void;
+  enableThinking: boolean;
+  language: DeviceLanguage;
+  strings: AppStrings;
+  onUpdate: (update: ParsedThinkingOutput) => void;
   abortSignal?: AbortSignal;
-}): Promise<{ text: string; engineLabel: string; durationMs: number }> {
+}): Promise<{
+  text: string;
+  thinkingContent?: string;
+  engineLabel: string;
+  durationMs: number;
+}> {
   const start = performance.now();
-  const meta = AI_ENGINES[options.engineId];
-  const generator = pipelineCache.get(options.engineId);
+  const meta = AI_ENGINES['qwen-3-0.6b-wasm'];
 
-  if (!generator) {
-    throw new Error(
-      `${meta.name} is not active yet. Click "Download & Activate ${meta.name} (${meta.approxSizeLabel})" first.`
-    );
+  if (!generatorInstance) {
+    throw new Error(options.strings.chat.notActiveError(meta.approxSizeLabel));
   }
 
-  const inputPrompt = buildT5Prompt(options.prompt, options.history);
+  const messages = buildQwenChatMessages(options.prompt, options.history, options.language);
   const stoppingCriteria = new InterruptableStoppingCriteria();
   let loopDetected = false;
   let userAborted = false;
   let accumulatedRaw = '';
-  let latestClean = '';
+  let latestParsed: ParsedThinkingOutput = {
+    thinkingContent: '',
+    answerContent: '',
+    isThinkingPhase: false,
+  };
 
   const onExternalAbort = () => {
     userAborted = true;
@@ -361,35 +452,57 @@ export async function streamT5Reply(options: {
     options.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  const streamer = new TextStreamer(generator.tokenizer, {
+  const streamer = new TextStreamer(generatorInstance.tokenizer, {
     skip_prompt: true,
     skip_special_tokens: true,
     callback_function: (piece: string) => {
       if (loopDetected || userAborted || !piece) return;
       accumulatedRaw += piece;
-      const cleaned = sanitizeT5Output(accumulatedRaw);
-      const loopCheck = detectAndTrimRepetitionLoop(cleaned);
-      if (loopCheck.looped) {
-        loopDetected = true;
-        latestClean = loopCheck.trimmed;
-        options.onToken(latestClean);
-        stoppingCriteria.interrupt();
-        return;
+      const parsed = splitThinkingAndAnswer(accumulatedRaw, options.enableThinking);
+
+      if (!parsed.isThinkingPhase && parsed.answerContent.length > 0) {
+        const loopCheck = detectAndTrimRepetitionLoop(parsed.answerContent);
+        if (loopCheck.looped) {
+          loopDetected = true;
+          latestParsed = {
+            ...parsed,
+            answerContent: loopCheck.trimmed,
+          };
+          options.onUpdate(latestParsed);
+          stoppingCriteria.interrupt();
+          return;
+        }
+      } else if (parsed.isThinkingPhase && parsed.thinkingContent.length > 0) {
+        const thinkLoop = detectAndTrimRepetitionLoop(parsed.thinkingContent);
+        if (thinkLoop.looped) {
+          loopDetected = true;
+          latestParsed = {
+            thinkingContent: thinkLoop.trimmed,
+            answerContent: '',
+            isThinkingPhase: false,
+          };
+          options.onUpdate(latestParsed);
+          stoppingCriteria.interrupt();
+          return;
+        }
       }
-      latestClean = cleaned;
-      options.onToken(cleaned);
+
+      latestParsed = parsed;
+      options.onUpdate(parsed);
     },
   });
 
   try {
-    const output = await generator(inputPrompt, {
-      max_new_tokens: 200,
+    const output = await generatorInstance(messages, {
+      max_new_tokens: options.enableThinking ? 512 : 256,
       do_sample: true,
-      temperature: 0.6,
-      top_k: 40,
-      top_p: 0.9,
-      repetition_penalty: 1.2,
-      no_repeat_ngram_size: 4,
+      temperature: options.enableThinking ? 0.6 : 0.7,
+      top_k: 20,
+      top_p: options.enableThinking ? 0.95 : 0.8,
+      repetition_penalty: options.enableThinking ? 1.1 : 1.15,
+      tokenizer_encode_kwargs: {
+        enable_thinking: options.enableThinking,
+      },
       streamer,
       stopping_criteria: [stoppingCriteria],
     });
@@ -400,24 +513,32 @@ export async function streamT5Reply(options: {
       throw abortErr;
     }
 
+    let extractedRaw = '';
     const firstItem = Array.isArray(output) ? output[0] : undefined;
-    const extracted =
-      firstItem && typeof firstItem.generated_text === 'string'
-        ? sanitizeT5Output(firstItem.generated_text)
-        : '';
+    if (firstItem && Array.isArray(firstItem.generated_text)) {
+      const lastMsg = firstItem.generated_text[firstItem.generated_text.length - 1];
+      if (lastMsg && typeof lastMsg.content === 'string') {
+        extractedRaw = lastMsg.content;
+      }
+    }
 
-    const finalText = (
-      loopDetected
-        ? latestClean
-        : extracted.trim() || sanitizeT5Output(accumulatedRaw).trim()
-    ).trim();
+    const finalParsed = loopDetected
+      ? latestParsed
+      : splitThinkingAndAnswer(accumulatedRaw || extractedRaw, options.enableThinking);
 
-    if (!finalText) {
-      throw new Error('The model did not produce any output. Please try rephrasing your question.');
+    const finalAnswer = finalParsed.answerContent.trim() || finalParsed.thinkingContent.trim();
+    const finalThinking =
+      finalParsed.answerContent.trim() && finalParsed.thinkingContent.trim()
+        ? finalParsed.thinkingContent.trim()
+        : undefined;
+
+    if (!finalAnswer) {
+      throw new Error(options.strings.chat.emptyOutputError);
     }
 
     return {
-      text: finalText,
+      text: finalAnswer,
+      thinkingContent: finalThinking,
       engineLabel: meta.name,
       durationMs: Math.round(performance.now() - start),
     };

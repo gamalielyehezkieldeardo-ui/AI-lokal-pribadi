@@ -1,3 +1,4 @@
+import { getAppStrings, type AppStrings } from '../i18n/translations';
 import type { AiEngineId, ChatFilePayload, ChatMessage } from '../types/chat';
 
 export interface FileSystemWritableFileStreamLike {
@@ -48,26 +49,30 @@ export function supportsOpenFilePicker(): boolean {
   return typeof window !== 'undefined' && typeof window.showOpenFilePicker === 'function';
 }
 
-export function sanitizeBaseFilename(name: string): string {
+export function sanitizeBaseFilename(
+  name: string,
+  strings: AppStrings = getAppStrings()
+): string {
   const cleaned = name
     .replace(/\.(json|aichat|txt)$/i, '')
     .trim()
     .replace(/[^a-zA-Z0-9-_\s]/g, '')
     .replace(/\s+/g, '-')
     .toLowerCase();
-  return cleaned || 'local-chat';
+  return cleaned || strings.fileUtils.defaultBaseName;
 }
 
 export function serializeChatJson(
   title: string,
   messages: ChatMessage[],
   engine: AiEngineId,
-  createdAt?: string
+  createdAt?: string,
+  strings: AppStrings = getAppStrings()
 ): string {
   const now = new Date().toISOString();
   const payload: ChatFilePayload = {
     format: 'ai-lokal-pribadi-v1',
-    title: sanitizeBaseFilename(title),
+    title: sanitizeBaseFilename(title, strings),
     createdAt: createdAt || messages[0]?.timestamp || now,
     updatedAt: now,
     engine,
@@ -76,23 +81,30 @@ export function serializeChatJson(
   return JSON.stringify(payload, null, 2);
 }
 
-export function serializeChatTxt(title: string, messages: ChatMessage[]): string {
+export function serializeChatTxt(
+  title: string,
+  messages: ChatMessage[],
+  strings: AppStrings = getAppStrings()
+): string {
   const header = [
-    `LOCAL PRIVATE AI — CONVERSATION ARCHIVE`,
-    `File: ${title}`,
-    `Exported: ${new Date().toLocaleString('en-US')}`,
-    `Total Messages: ${messages.length}`,
+    strings.fileUtils.txtHeader,
+    `${strings.fileUtils.txtFileLabel}: ${title}`,
+    `${strings.fileUtils.txtExportedLabel}: ${new Date().toLocaleString(strings.locale)}`,
+    `${strings.fileUtils.txtTotalMessagesLabel}: ${messages.length}`,
     `${'='.repeat(48)}`,
     '',
   ].join('\n');
 
   const body = messages
     .map((msg) => {
-      const time = new Date(msg.timestamp).toLocaleString('en-US', {
+      const time = new Date(msg.timestamp).toLocaleString(strings.locale, {
         dateStyle: 'short',
         timeStyle: 'short',
       });
-      const speaker = msg.role === 'user' ? 'You' : `Local AI (${msg.engineLabel || 'Local'})`;
+      const speaker =
+        msg.role === 'user'
+          ? strings.fileUtils.speakerUser
+          : `${strings.fileUtils.speakerAssistantPrefix} (${msg.engineLabel || 'WASM'})`;
       return `[${time}] ${speaker}:\n${msg.content}\n`;
     })
     .join('\n');
@@ -102,12 +114,13 @@ export function serializeChatTxt(title: string, messages: ChatMessage[]): string
 
 export async function pickSaveFileHandle(
   suggestedName: string,
-  format: 'json' | 'aichat' | 'txt' = 'json'
+  format: 'json' | 'aichat' | 'txt' = 'json',
+  strings: AppStrings = getAppStrings()
 ): Promise<FileSystemFileHandleLike> {
   if (!window.showSaveFilePicker) {
-    throw new Error('This browser does not support the File System Access API');
+    throw new Error(strings.fileUtils.fsUnsupported);
   }
-  const base = sanitizeBaseFilename(suggestedName);
+  const base = sanitizeBaseFilename(suggestedName, strings);
   const normalized = suggestedName.toLowerCase().endsWith(`.${format}`)
     ? suggestedName
     : `${base}.${format}`;
@@ -124,15 +137,17 @@ export async function pickSaveFileHandle(
       {
         description:
           format === 'txt'
-            ? 'Text Chat Transcript (.txt)'
-            : 'Local AI Chat File (.json, .aichat)',
+            ? strings.fileUtils.txtPickerDesc
+            : strings.fileUtils.jsonPickerDesc,
         accept: acceptMap[format],
       },
     ],
   });
 }
 
-export async function pickOpenChatFileHandle(): Promise<FileSystemFileHandleLike | null> {
+export async function pickOpenChatFileHandle(
+  strings: AppStrings = getAppStrings()
+): Promise<FileSystemFileHandleLike | null> {
   if (!window.showOpenFilePicker) {
     return null;
   }
@@ -140,7 +155,7 @@ export async function pickOpenChatFileHandle(): Promise<FileSystemFileHandleLike
     multiple: false,
     types: [
       {
-        description: 'Local AI Chat File (.json, .aichat, .txt)',
+        description: strings.fileUtils.allPickerDesc,
         accept: {
           'application/json': ['.json', '.aichat'],
           'text/plain': ['.txt'],
@@ -213,9 +228,14 @@ export interface ParsedChatResult {
   messages: ChatMessage[];
 }
 
-export function parseImportedChatFile(filename: string, rawText: string): ParsedChatResult {
+export function parseImportedChatFile(
+  filename: string,
+  rawText: string,
+  strings: AppStrings = getAppStrings()
+): ParsedChatResult {
   const trimmed = rawText.trim();
-  const baseTitle = filename.replace(/\.(json|aichat|txt)$/i, '') || 'restored-chat';
+  const baseTitle =
+    filename.replace(/\.(json|aichat|txt)$/i, '') || strings.fileUtils.defaultRestoredTitle;
 
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
@@ -239,6 +259,8 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
             id: typeof m.id === 'string' && m.id ? m.id : `imported-${Date.now()}-${idx}`,
             role: m.role,
             content: m.content,
+            thinkingContent:
+              typeof m.thinkingContent === 'string' ? m.thinkingContent : undefined,
             timestamp:
               typeof m.timestamp === 'string' && !Number.isNaN(Date.parse(m.timestamp))
                 ? m.timestamp
@@ -248,11 +270,9 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
 
         if (messages.length > 0) {
           const payloadObj = Array.isArray(parsed) ? undefined : parsed;
-          const parsedEngine: AiEngineId =
-            payloadObj?.engine === 'flan-t5-small' ? 'flan-t5-small' : 'lamini-flan-t5';
           return {
             title: payloadObj?.title || baseTitle,
-            engine: parsedEngine,
+            engine: 'qwen-3-0.6b-wasm',
             createdAt: payloadObj?.createdAt,
             messages,
           };
@@ -277,7 +297,8 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
           role: currentRole,
           content,
           timestamp: new Date().toISOString(),
-          engineLabel: currentRole === 'assistant' ? 'Restored from File' : undefined,
+          engineLabel:
+            currentRole === 'assistant' ? strings.fileUtils.restoredLabel : undefined,
         });
       }
     }
@@ -315,7 +336,7 @@ export function parseImportedChatFile(filename: string, rawText: string): Parsed
   }
 
   if (messages.length === 0) {
-    throw new Error('This file does not contain any readable chat messages.');
+    throw new Error(strings.fileUtils.noReadableMessages);
   }
 
   return {

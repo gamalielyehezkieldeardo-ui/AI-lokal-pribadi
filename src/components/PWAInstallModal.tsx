@@ -1,6 +1,7 @@
 import { Download, Smartphone, X } from 'lucide-react';
 import React, { useState } from 'react';
 import type { usePWAInstall } from '../hooks/usePWAInstall';
+import type { AppStrings } from '../i18n/translations';
 
 type PWAInstallState = ReturnType<typeof usePWAInstall>;
 
@@ -9,6 +10,7 @@ interface PWAInstallGuideDialogProps {
   onClose: () => void;
   isIOSSafari: boolean;
   isFirefoxAndroid: boolean;
+  strings: AppStrings;
 }
 
 const PWAInstallGuideDialog: React.FC<PWAInstallGuideDialogProps> = ({
@@ -16,8 +18,11 @@ const PWAInstallGuideDialog: React.FC<PWAInstallGuideDialogProps> = ({
   onClose,
   isIOSSafari,
   isFirefoxAndroid,
+  strings,
 }) => {
   if (!open) return null;
+
+  const t = strings.install;
 
   return (
     <div
@@ -35,17 +40,17 @@ const PWAInstallGuideDialog: React.FC<PWAInstallGuideDialogProps> = ({
             </div>
             <div>
               <h2 id="pwa-guide-title" className="text-base font-semibold text-slate-900 dark:text-white">
-                Install Local AI on Your Device
+                {t.modalTitle}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Runs standalone like a native app &amp; ready for full offline use
+                {t.modalSubtitle}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close installation guide"
+            aria-label={t.closeGuideAria}
             className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
           >
             <X className="h-5 w-5" />
@@ -55,19 +60,20 @@ const PWAInstallGuideDialog: React.FC<PWAInstallGuideDialogProps> = ({
         <div className="mt-4 space-y-3 text-sm text-slate-700 dark:text-slate-300">
           {isIOSSafari ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
-              <p className="font-semibold text-slate-900 dark:text-white">Safari Guide (iPhone / iPad)</p>
+              <p className="font-semibold text-slate-900 dark:text-white">{t.safariTitle}</p>
               <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-xs leading-relaxed">
-                <li>Tap the <strong>Share</strong> button in the Safari toolbar.</li>
-                <li>Scroll down and choose <strong>Add to Home Screen</strong>.</li>
-                <li>Tap <strong>Add</strong> to install the app.</li>
+                {t.safariSteps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
               </ol>
             </div>
           ) : isFirefoxAndroid ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
-              <p className="font-semibold text-slate-900 dark:text-white">Mozilla Firefox Android Guide</p>
+              <p className="font-semibold text-slate-900 dark:text-white">{t.firefoxTitle}</p>
               <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-xs leading-relaxed">
-                <li>Tap the <strong>three-dot menu (⋮)</strong> icon in the Firefox toolbar.</li>
-                <li>Select <strong>Install</strong> or <strong>Add to Home Screen</strong>.</li>
+                {t.firefoxSteps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
               </ol>
             </div>
           ) : null}
@@ -78,7 +84,7 @@ const PWAInstallGuideDialog: React.FC<PWAInstallGuideDialogProps> = ({
           onClick={onClose}
           className="mt-5 w-full min-h-[44px] rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
         >
-          Got It
+          {t.gotIt}
         </button>
       </div>
     </div>
@@ -87,11 +93,13 @@ const PWAInstallGuideDialog: React.FC<PWAInstallGuideDialogProps> = ({
 
 interface PWAInstallButtonProps {
   pwa: PWAInstallState;
+  strings: AppStrings;
   variant?: 'header' | 'mobile-bar';
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   pwa,
+  strings,
   variant = 'header',
 }) => {
   const {
@@ -106,6 +114,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   if (!canShowInstall) {
     return null;
   }
+
+  const t = strings.install;
 
   const handleClick = async () => {
     if (isInstallable) {
@@ -125,10 +135,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             </div>
             <div className="min-w-0">
               <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                Install Local AI App
+                {t.mobileBannerTitle}
               </p>
               <p className="truncate text-[11px] text-slate-600 dark:text-slate-400">
-                Use offline from your home screen
+                {t.mobileBannerSubtitle}
               </p>
             </div>
           </div>
@@ -139,7 +149,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#2B4ACB] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#233DA8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B4ACB] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
           >
             <Download className="h-3.5 w-3.5 shrink-0" />
-            <span>Install</span>
+            <span>{t.mobileButton}</span>
           </button>
         </div>
 
@@ -148,6 +158,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           onClose={() => setShowGuide(false)}
           isIOSSafari={isIOSSafari}
           isFirefoxAndroid={isFirefoxAndroid}
+          strings={strings}
         />
       </>
     );
@@ -158,11 +169,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => void handleClick()}
-        title="Install PWA App to Phone or Laptop"
+        title={t.buttonHeaderTitle}
         className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-[#2B4ACB] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#233DA8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2B4ACB] dark:bg-[#3B5BDB] dark:hover:bg-[#2B4ACB]"
       >
         <Download className="h-3.5 w-3.5 shrink-0" />
-        <span>Install App</span>
+        <span>{t.buttonHeader}</span>
       </button>
 
       <PWAInstallGuideDialog
@@ -170,6 +181,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         onClose={() => setShowGuide(false)}
         isIOSSafari={isIOSSafari}
         isFirefoxAndroid={isFirefoxAndroid}
+        strings={strings}
       />
     </>
   );
