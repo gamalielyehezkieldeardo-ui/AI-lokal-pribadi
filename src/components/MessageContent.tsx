@@ -1,8 +1,9 @@
 import { Brain, Check, ChevronDown, ChevronRight, Copy, Loader2 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface MessageContentProps {
   content: string;
+  isStreaming?: boolean;
   copyLabel?: string;
   copiedLabel?: string;
   codeFallbackLabel?: string;
@@ -77,6 +78,7 @@ interface ThinkingSectionProps {
   isThinkingPhase: boolean;
   thinkingInProgressLabel: string;
   thinkingDoneLabel: string;
+  thinkingStreamHint: string;
   showLabel: string;
   hideLabel: string;
 }
@@ -86,20 +88,40 @@ export const ThinkingSection: React.FC<ThinkingSectionProps> = ({
   isThinkingPhase,
   thinkingInProgressLabel,
   thinkingDoneLabel,
+  thinkingStreamHint,
   showLabel,
   hideLabel,
 }) => {
   const [expanded, setExpanded] = useState(isThinkingPhase);
+  const userToggledRef = useRef(false);
+  const prevThinkingRef = useRef(isThinkingPhase);
 
-  const isOpen = isThinkingPhase || expanded;
+  useEffect(() => {
+    const wasThinking = prevThinkingRef.current;
+    prevThinkingRef.current = isThinkingPhase;
+
+    if (!userToggledRef.current) {
+      if (isThinkingPhase) {
+        setExpanded(true);
+      } else if (wasThinking && !isThinkingPhase) {
+        // Auto-collapse once </think> finishes so the final answer stays clean and readable
+        setExpanded(false);
+      }
+    }
+  }, [isThinkingPhase]);
+
+  const handleToggle = () => {
+    userToggledRef.current = true;
+    setExpanded((prev) => !prev);
+  };
 
   return (
-    <div className="mb-2.5 rounded-xl border border-slate-200/90 bg-slate-50/80 dark:border-slate-700/80 dark:bg-[#0D1117]/70">
+    <div className="mb-2.5 overflow-hidden rounded-xl border border-slate-200/90 bg-slate-50/80 dark:border-slate-700/80 dark:bg-[#0D1117]/70">
       <button
         type="button"
-        onClick={() => setExpanded((prev) => !prev)}
-        aria-expanded={isOpen}
-        aria-label={isOpen ? hideLabel : showLabel}
+        onClick={handleToggle}
+        aria-expanded={expanded}
+        aria-label={expanded ? hideLabel : showLabel}
         className="flex w-full min-h-[38px] items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
       >
         <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -112,16 +134,32 @@ export const ThinkingSection: React.FC<ThinkingSectionProps> = ({
             {isThinkingPhase ? thinkingInProgressLabel : thinkingDoneLabel}
           </span>
         </span>
-        {isOpen ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-        )}
+        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-slate-400 dark:text-slate-500">
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5" />
+          )}
+        </span>
       </button>
 
-      {isOpen && thinkingContent && (
-        <div className="border-t border-slate-200/80 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-600 dark:border-slate-800 dark:text-slate-400">
-          {thinkingContent}
+      {expanded && (
+        <div className="max-h-64 overflow-y-auto border-t border-slate-200/80 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words text-slate-600 dark:border-slate-800 dark:text-slate-400">
+          {thinkingContent ? (
+            <>
+              {thinkingContent}
+              {isThinkingPhase && (
+                <span
+                  aria-hidden="true"
+                  className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-xs bg-[#2B4ACB] dark:bg-[#5C7CFA]"
+                />
+              )}
+            </>
+          ) : (
+            <span className="italic text-slate-400 dark:text-slate-500">
+              {thinkingStreamHint}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -130,6 +168,7 @@ export const ThinkingSection: React.FC<ThinkingSectionProps> = ({
 
 export const MessageContent: React.FC<MessageContentProps> = ({
   content,
+  isStreaming = false,
   copyLabel = 'Copy',
   copiedLabel = 'Copied',
   codeFallbackLabel = 'code',
@@ -139,6 +178,8 @@ export const MessageContent: React.FC<MessageContentProps> = ({
   return (
     <div className="space-y-2 text-[15px] leading-relaxed break-words">
       {blocks.map((block, blockIdx) => {
+        const isLastBlock = blockIdx === blocks.length - 1;
+
         if (block.startsWith('```') && block.endsWith('```')) {
           const inner = block.slice(3, -3);
           const firstNewline = inner.indexOf('\n');
@@ -160,15 +201,27 @@ export const MessageContent: React.FC<MessageContentProps> = ({
         return (
           <div key={blockIdx} className="space-y-1.5">
             {lines.map((line, lineIdx) => {
+              const isLastLine = isLastBlock && lineIdx === lines.length - 1;
               const trimmed = line.trim();
               if (!trimmed) {
                 return <div key={lineIdx} className="h-1" />;
               }
+              const cursorNode =
+                isStreaming && isLastLine ? (
+                  <span
+                    aria-hidden="true"
+                    className="ml-1 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-xs bg-[#2B4ACB] dark:bg-[#5C7CFA]"
+                  />
+                ) : null;
+
               if (/^[-*]\s+/.test(trimmed)) {
                 return (
                   <div key={lineIdx} className="flex gap-2 pl-1">
                     <span className="select-none text-slate-400 dark:text-slate-500">•</span>
-                    <span className="flex-1">{renderInlineFormatting(trimmed.replace(/^[-*]\s+/, ''))}</span>
+                    <span className="flex-1">
+                      {renderInlineFormatting(trimmed.replace(/^[-*]\s+/, ''))}
+                      {cursorNode}
+                    </span>
                   </div>
                 );
               }
@@ -179,11 +232,19 @@ export const MessageContent: React.FC<MessageContentProps> = ({
                     <span className="font-mono text-xs font-medium text-slate-500 dark:text-slate-400 pt-1">
                       {orderedMatch[1]}
                     </span>
-                    <span className="flex-1">{renderInlineFormatting(orderedMatch[2])}</span>
+                    <span className="flex-1">
+                      {renderInlineFormatting(orderedMatch[2])}
+                      {cursorNode}
+                    </span>
                   </div>
                 );
               }
-              return <p key={lineIdx}>{renderInlineFormatting(line)}</p>;
+              return (
+                <p key={lineIdx}>
+                  {renderInlineFormatting(line)}
+                  {cursorNode}
+                </p>
+              );
             })}
           </div>
         );

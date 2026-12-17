@@ -103,6 +103,7 @@ export interface AppStrings {
     thinkingOffBadge: string;
     thinkingInProgress: string;
     thinkingDone: string;
+    thinkingStreamHint: string;
     showThinking: string;
     hideThinking: string;
     generatingPlaceholder: string;
@@ -314,6 +315,7 @@ const STRINGS: Record<DeviceLanguage, AppStrings> = {
       thinkingOffBadge: 'Thinking Mati',
       thinkingInProgress: 'Sedang berpikir...',
       thinkingDone: 'Proses berpikir',
+      thinkingStreamHint: 'Menyusun pemikiran kata demi kata...',
       showThinking: 'Lihat proses berpikir',
       hideThinking: 'Sembunyikan proses berpikir',
       generatingPlaceholder: 'Qwen 3 0.6B sedang menyusun jawaban...',
@@ -536,6 +538,7 @@ const STRINGS: Record<DeviceLanguage, AppStrings> = {
       thinkingOffBadge: 'Thinking Off',
       thinkingInProgress: 'Thinking...',
       thinkingDone: 'Thought process',
+      thinkingStreamHint: 'Reasoning word by word...',
       showThinking: 'Show thinking',
       hideThinking: 'Hide thinking',
       generatingPlaceholder: 'Qwen 3 0.6B is generating a response...',

@@ -1,7 +1,7 @@
 // Service Worker — Local Private AI (Qwen 3 0.6B WASM)
 // Anti-stale cache: automatically removes older cache versions and claims active clients.
 
-const CACHE_NAME = 'ai-lokal-pribadi-v15-qwen3';
+const CACHE_NAME = 'ai-lokal-pribadi-v16-qwen3';
 const MODEL_WEIGHT_CACHE_NAME = 'transformers-cache';
 
 declare global {

@@ -395,9 +395,9 @@ export default function App() {
     upsertSessionToHistory,
   ]);
 
-  // Auto-scroll to newest message or streaming chunk
+  // Auto-scroll to newest message or streaming chunk without smooth-scroll lag
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    chatEndRef.current?.scrollIntoView({ behavior: isGenerating ? 'auto' : 'smooth' });
   }, [messages, isGenerating]);
 
   // Auto-resize textarea
@@ -1251,6 +1251,7 @@ export default function App() {
                               isThinkingPhase={isThisThinking}
                               thinkingInProgressLabel={strings.chat.thinkingInProgress}
                               thinkingDoneLabel={strings.chat.thinkingDone}
+                              thinkingStreamHint={strings.chat.thinkingStreamHint}
                               showLabel={strings.chat.showThinking}
                               hideLabel={strings.chat.hideThinking}
                             />
@@ -1259,6 +1260,7 @@ export default function App() {
                           {msg.content ? (
                             <MessageContent
                               content={msg.content}
+                              isStreaming={isThisStreaming && !isThisThinking}
                               copyLabel={strings.chat.copy}
                               copiedLabel={strings.chat.copied}
                               codeFallbackLabel={strings.chat.codeFallback}
